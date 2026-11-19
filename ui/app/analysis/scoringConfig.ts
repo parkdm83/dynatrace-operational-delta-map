@@ -1,0 +1,16 @@
+export const scoring = {
+  minimumRequests: 100,
+  minimumCoverage: 0.5,
+  latency: { threshold: 15, points: 15, maximum: 45 },
+  failureRate: { threshold: 0.5, points: 20, maximum: 55 },
+  cpuAverage: { threshold: 10, points: 22, maximum: 70 },
+  cpuPeak: { threshold: 15, points: 12, maximum: 45 },
+  memoryAverage: { threshold: 10, points: 22, maximum: 70 },
+  highHostUsage: 80,
+  trafficThreshold: 25,
+  problemPoints: 25,
+  maxScore: 100,
+  critical: 75,
+  high: 50,
+  medium: 20,
+};
