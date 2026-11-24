@@ -7,8 +7,8 @@ import {
 import { binMinutes, includesStart } from "../analysis/periods.ts";
 import { endpointCandidateLimit, selectEvidenceEndpoints, type EvidenceEndpoint, type TraceExample } from "../analysis/requestEvidence";
 import type { Comparison, EntityPeriod, EntityType, MetricDelta, Problem, Window } from "../analysis/types.ts";
-import { decodeEndpoint, decodeEntity, decodeProblem, decodeTraceExample } from "./decode";
-import { endpointMetricsQuery, endpointTraceQuery, entityLimit, metricsQuery, problemLimit, problemRefreshInterval, problemsQuery } from "./queries";
+import { decodeEndpoint, decodeEntity, decodeProblem, decodeServiceHost, decodeTraceExample } from "./decode";
+import { endpointMetricsQuery, endpointTraceQuery, entityLimit, metricsQuery, problemLimit, problemRefreshInterval, problemsQuery, serviceHostsQuery } from "./queries";
 
 export interface DataSlice<T> {
   rows: T[];
@@ -120,6 +120,16 @@ export async function loadRequestEvidence(serviceId: string, metrics: MetricDelt
   };
   const [baselineTraces, currentTraces] = await Promise.all([traceRead("baseline"), traceRead("current")]);
   return { endpoints, endpointWarning, traces: { baseline: baselineTraces, current: currentTraces } };
+}
+
+export async function loadServiceHosts(serviceIds: readonly string[], hostIds: readonly string[], comparison: Comparison, signal: AbortSignal) {
+  const query = serviceHostsQuery(serviceIds, hostIds);
+  const periods = await Promise.all([comparison.baseline, comparison.current].map(window =>
+    read(query, window, hostIds.length, "storage:smartscape:read", decodeServiceHost, signal)));
+  return {
+    ids: new Set(periods.flatMap(period => period.rows)),
+    incomplete: periods.some(period => period.limited),
+  };
 }
 
 export async function loadSnapshot(comparison: Comparison, signal: AbortSignal): Promise<Snapshot> {

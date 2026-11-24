@@ -16,6 +16,10 @@ const timestamp = (value: unknown) => {
   return iso == null ? null : number(Date.parse(iso));
 };
 
+export function decodeServiceHost(row: ResultRecord): string | null {
+  return text(row.hostId);
+}
+
 export function decodeEndpoint(row: ResultRecord): EndpointReading | null {
   const name = text(row.name);
   const requests = number(row.requests);
@@ -70,6 +74,7 @@ export function decodeEntity(row: ResultRecord, type: EntityType, window: Window
       cpuAverage: observation(list(row.cpuAverage).map(number), number(row.cpuAverageTotal)),
       cpuPeak: observation(list(row.cpuPeak).map(number), number(row.cpuPeakTotal)),
       memoryAverage: observation(list(row.memoryAverage).map(number), number(row.memoryAverageTotal)),
+      memoryPeak: observation(list(row.memoryPeak).map(number), number(row.memoryPeakTotal)),
     } };
   }
 

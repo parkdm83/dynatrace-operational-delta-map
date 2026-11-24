@@ -22,6 +22,8 @@ const aggregatesByType = {
     "cpuPeakTotal = max(dt.host.cpu.usage, scalar: true)",
     "memoryAverage = avg(dt.host.memory.usage)",
     "memoryAverageTotal = avg(dt.host.memory.usage, scalar: true)",
+    "memoryPeak = max(dt.host.memory.usage)",
+    "memoryPeakTotal = max(dt.host.memory.usage, scalar: true)",
   ],
 };
 
@@ -37,6 +39,32 @@ export function metricsQuery(type: EntityType, intervalMinutes: number) {
     `| limit ${entityLimit + 1}`,
     `| fieldsAdd name = getNodeName(${dimension}), firstBin = toLong(getStart(timeframe)) / 1000000.0, binMinutes = toLong(interval) / 60000000000.0`,
     `| fields id, name, firstBin, binMinutes, ${aggregates.map(aggregate => aggregate.split(" = ")[0]).join(", ")}`,
+  ].join("\n");
+}
+
+export function serviceHostsQuery(serviceIds: readonly string[], hostIds: readonly string[]) {
+  const services = serviceIds.map(id => JSON.stringify(id)).join(", ");
+  const hosts = hostIds.map(id => JSON.stringify(id)).join(", ");
+  const selectedServices = ["    smartscapeNodes SERVICE", `    | filter in(toString(id), {${services}})`];
+  return [
+    "smartscapeEdges runs_on",
+    `| filter source_type == "SERVICE" and target_type == "HOST" and in(toString(source_id), {${services}})`,
+    "| fields hostId = toString(target_id)",
+    "| append [",
+    ...selectedServices,
+    "    | traverse runs_on, {PROCESS, CONTAINER}, direction: forward",
+    "    | traverse runs_on, HOST, direction: forward",
+    "    | fields hostId = toString(id)",
+    "  ]",
+    "| append [",
+    ...selectedServices,
+    "    | traverse runs_on, K8S_POD, direction: forward",
+    "    | traverse runs_on, K8S_NODE, direction: forward",
+    "    | traverse runs_on, HOST, direction: forward",
+    "    | fields hostId = toString(id)",
+    "  ]",
+    `| filter in(hostId, {${hosts}})`,
+    "| dedup hostId",
   ].join("\n");
 }
 

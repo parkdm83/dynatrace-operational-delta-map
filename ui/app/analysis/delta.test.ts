@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { withShortServiceIds } from "../components/entityPresentation.ts";
+import { scopeRowsToServices, withShortServiceIds } from "../components/entityPresentation.ts";
 import { createFormatters } from "../components/format.ts";
 import { decodeEndpoint, decodeEntity, decodeProblem, decodeTraceExample } from "../data/decode.ts";
-import { demoSnapshot } from "../data/demo.ts";
-import { endpointMetricsQuery, endpointTraceQuery } from "../data/queries.ts";
+import { demoServiceHosts, demoSnapshot } from "../data/demo.ts";
+import { endpointMetricsQuery, endpointTraceQuery, metricsQuery, serviceHostsQuery } from "../data/queries.ts";
 import { analyzeEntities, compareMetric, failureRate } from "./deltas.ts";
 import { binMinutes, hour, includesStart, maxDuration, minute, presetComparison, windowError } from "./periods.ts";
 import { changedServiceMetrics, distributedTraceUrl, requestEvidenceLimit, selectEvidenceEndpoints } from "./requestEvidence.ts";
-import { scoring } from "./scoringConfig.ts";
+import { defaultComparisonCriteria, isComparisonCriteria, scoring } from "./scoringConfig.ts";
 import type { EntityPeriod, Observation, Problem } from "./types.ts";
 
 function reading(value: number | null, coverage = 1): Observation {
@@ -34,6 +34,28 @@ test("same-name services get distinct ID suffixes, including when the last six c
     { ...base, name: "unique", id: "SERVICE-0000000000123456" },
   ]);
   assert.deepEqual(rows.map(row => row.shortId), ["AA123456", "BB123456", undefined, undefined]);
+});
+
+test("deployment scope keeps selected services and the union of their measured hosts", () => {
+  const snapshot = demoSnapshot(comparison);
+  const rows = snapshot.metrics.flatMap(source => source.current.rows);
+  const selected = ["checkout-api", "identity-gateway"];
+  assert.deepEqual(scopeRowsToServices(rows, new Set(selected), demoServiceHosts(selected)).map(row => row.id), [
+    "checkout-api", "identity-gateway", "compute-prod-07", "compute-prod-11",
+  ]);
+  const serverless = ["recommendation-job"];
+  assert.deepEqual(scopeRowsToServices(rows, new Set(serverless), demoServiceHosts(serverless)).map(row => row.id), serverless);
+  assert.deepEqual(scopeRowsToServices(rows, new Set(["service-without-metrics"]), new Set()), []);
+  assert.equal(scopeRowsToServices(rows, new Set(), new Set()), rows);
+});
+
+test("deployment lookup is limited to selected service IDs and hosts with metrics", () => {
+  const query = serviceHostsQuery(["SERVICE-001", "SERVICE-002"], ["HOST-003"]);
+  assert.match(query, /source_type == "SERVICE" and target_type == "HOST"/);
+  assert.match(query, /in\(toString\(source_id\), \{"SERVICE-001", "SERVICE-002"\}\)/);
+  assert.match(query, /traverse runs_on, \{PROCESS, CONTAINER\}/);
+  assert.match(query, /traverse runs_on, K8S_POD[^\n]*\n\s*\| traverse runs_on, K8S_NODE[^\n]*\n\s*\| traverse runs_on, HOST/);
+  assert.match(query, /in\(hostId, \{"HOST-003"\}\)\n\| dedup hostId$/);
 });
 
 test("small changes keep their direction when two decimal places would round to zero", () => {
@@ -148,6 +170,7 @@ test("coverage accounts for a clipped first and last bin by duration", () => {
   const row = {
     id: "h", firstBin: 0, binMinutes: 60, cpuAverage: [40, null, 60], cpuAverageTotal: 50, cpuPeak: [60, null, 80], cpuPeakTotal: 80,
     memoryAverage: ["72", null, 88], memoryAverageTotal: "80",
+    memoryPeak: ["79", null, 95], memoryPeakTotal: "95",
   };
   const period = { start: hour / 2, end: hour * 2.5 };
   const host = decodeEntity(row, "Host", period);
@@ -155,8 +178,18 @@ test("coverage accounts for a clipped first and last bin by duration", () => {
   assert.equal(host?.observations.memoryAverage?.value, 80);
   assert.equal(host?.observations.memoryAverage?.coverage, 0.5);
   assert.deepEqual(host?.observations.memoryAverage?.points.map(point => point.value), [72, null, 88]);
+  assert.equal(host?.observations.memoryPeak?.value, 95);
+  assert.equal(host?.observations.memoryPeak?.coverage, 0.5);
+  assert.deepEqual(host?.observations.memoryPeak?.points.map(point => point.value), [79, null, 95]);
   assert.deepEqual(host?.observations.cpuAverage?.points.map(point => point.elapsedMinutes), [0, 30, 90]);
   assert.equal(decodeEntity(row, "Host", period, 60), null);
+});
+
+test("host query returns the bin and full-period maximum memory usage", () => {
+  const query = metricsQuery("Host", 60);
+  assert.match(query, /memoryPeak = max\(dt\.host\.memory\.usage\)/);
+  assert.match(query, /memoryPeakTotal = max\(dt\.host\.memory\.usage, scalar: true\)/);
+  assert.match(query, /\| fields [^\n]+, memoryPeak, memoryPeakTotal$/);
 });
 
 test("Problem decoder deduplicates topology links and preserves event severity and timestamps", () => {
@@ -171,13 +204,13 @@ test("Problem decoder deduplicates topology links and preserves event severity a
 });
 
 test("service scoring enforces minimum volume in both periods", () => {
-  const [row] = analyzeEntities([service(10, scoring.minimumRequests - 1, 0)], [service(200, 1000, 10)], [], comparison, complete);
+  const [row] = analyzeEntities([service(10, defaultComparisonCriteria.minimumRequests - 1, 0)], [service(200, 1000, 10)], [], comparison, complete);
   assert.equal(row.priority, "Insufficient Data");
   assert.equal(row.score, null);
 });
 
 test("low data coverage and a result-limited period do not imply stability", () => {
-  const before = service(10, 1000, 0, scoring.minimumCoverage - 0.1);
+  const before = service(10, 1000, 0, defaultComparisonCriteria.minimumCoveragePercent / 100 - 0.1);
   const after = service(200, 1000, 10);
   const [sparse] = analyzeEntities([before], [after], [], comparison, complete);
   const [limited] = analyzeEntities([], [after], [], comparison, { ...complete, baseline: true });
@@ -259,6 +292,36 @@ test("traffic alone does not count as degradation", () => {
   assert.equal(row.score, 0);
 });
 
+test("custom criteria reclassify existing service observations and update their score", () => {
+  const before = [service(100, 1000, 0)];
+  const after = [service(110, 1200, 0.25)];
+  const classify = (overrides: Partial<typeof defaultComparisonCriteria>) =>
+    analyzeEntities(before, after, [], comparison, complete, { ...defaultComparisonCriteria, ...overrides })[0];
+
+  assert.equal(classify({}).direction, "Stable");
+  assert.equal(classify({ trafficThreshold: 20 }).direction, "Traffic change");
+  const latencyChange = classify({ latency: 10, trafficThreshold: 20 });
+  assert.equal(latencyChange.direction, "Degraded");
+  assert.equal(latencyChange.primary.metric, "latency");
+  assert.equal(latencyChange.score, scoring.latency.points);
+  assert.equal(classify({ failureRate: 0.25 }).primary.metric, "failureRate");
+  assert.equal(classify({ minimumRequests: 1001 }).direction, "Insufficient data");
+
+  const [sparse] = analyzeEntities([service(100, 1000, 0, 0.02)], [service(115, 1000, 0, 0.02)], [], comparison, complete,
+    { ...defaultComparisonCriteria, minimumCoveragePercent: 2 });
+  assert.equal(sparse.direction, "Degraded");
+  assert.equal(sparse.score, 1);
+});
+
+test("criteria validation rejects incomplete, out-of-range, and fractional request limits", () => {
+  assert.ok(isComparisonCriteria(defaultComparisonCriteria));
+  assert.ok(isComparisonCriteria({ ...defaultComparisonCriteria, failureRate: 0.03, minimumCoveragePercent: 75.5 }));
+  assert.equal(isComparisonCriteria({ latency: 10 }), false);
+  assert.equal(isComparisonCriteria({ ...defaultComparisonCriteria, cpuAverage: 0 }), false);
+  assert.equal(isComparisonCriteria({ ...defaultComparisonCriteria, highHostUsage: 101 }), false);
+  assert.equal(isComparisonCriteria({ ...defaultComparisonCriteria, minimumRequests: 20.5 }), false);
+});
+
 test("memory can drive host direction, while high usage is independent of a period change", () => {
   const host = (cpu: number, memory: Observation | undefined): EntityPeriod => ({
     id: "test-host", name: "test-host", type: "Host",
@@ -279,10 +342,30 @@ test("memory can drive host direction, while high usage is independent of a peri
   assert.equal(stable.direction, "Stable");
   assert.deepEqual(stable.highUsage, [{ metric: "cpuAverage", value: 80 }, { metric: "memoryAverage", value: 87 }]);
 
+  const beforePeak = host(40, reading(55));
+  const afterPeak = host(40, reading(55));
+  beforePeak.observations.memoryPeak = reading(65);
+  afterPeak.observations.memoryPeak = reading(98);
+  const peakOnly = compareHost(beforePeak, afterPeak);
+  assert.equal(peakOnly.metrics.find(metric => metric.metric === "memoryPeak")?.absolute, 33);
+  assert.equal(peakOnly.direction, "Stable");
+  assert.equal(peakOnly.score, 0);
+  assert.deepEqual(peakOnly.highUsage, []);
+
   const partial = compareHost(host(52, undefined), host(37, reading(90, 0.25)));
   assert.equal(partial.direction, "Improved");
   assert.equal(partial.primary.metric, "cpuAverage");
   assert.deepEqual(partial.highUsage, []);
+
+  const before = host(60, reading(70));
+  const after = host(65, reading(74));
+  for (const metric of ["cpuAverage", "cpuPeak", "memoryAverage"] as const) {
+    const criteria = { ...defaultComparisonCriteria, [metric]: 4, highHostUsage: 65 };
+    const [custom] = analyzeEntities([before], [after], [], comparison, complete, criteria);
+    assert.equal(custom.direction, "Degraded");
+    assert.equal(custom.primary.metric, metric);
+    assert.deepEqual(custom.highUsage, [{ metric: "cpuAverage", value: 65 }, { metric: "memoryAverage", value: 74 }]);
+  }
 });
 
 test("all presets and custom comparisons have equal nonoverlapping periods", () => {
@@ -321,6 +404,8 @@ test("Demo runs through the same decoder and analysis across the requested scena
   assert.equal(byName.get("checkout-api")?.primary.metric, "latency");
   assert.equal(byName.get("identity-gateway")?.primary.metric, "failureRate");
   assert.equal(byName.get("compute-prod-07")?.direction, "Degraded");
+  assert.deepEqual(byName.get("compute-prod-07")?.metrics.map(metric => metric.metric),
+    ["cpuAverage", "cpuPeak", "memoryAverage", "memoryPeak"]);
   assert.equal(byName.get("catalog-search")?.direction, "Improved");
   assert.equal(byName.get("telemetry-router")?.direction, "Traffic change");
   assert.equal(byName.get("recommendation-job")?.direction, "Insufficient data");

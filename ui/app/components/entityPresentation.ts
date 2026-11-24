@@ -2,6 +2,13 @@ import type { EntityDelta } from "../analysis/types.ts";
 
 export type DisplayEntity = EntityDelta & { shortId?: string };
 
+export function scopeRowsToServices<T extends Pick<EntityDelta, "id" | "type">>(
+  rows: T[], serviceIds: ReadonlySet<string>, hostIds: ReadonlySet<string>,
+) {
+  if (serviceIds.size === 0) return rows;
+  return rows.filter(row => (row.type === "Service" ? serviceIds : hostIds).has(row.id));
+}
+
 export function withShortServiceIds(rows: readonly EntityDelta[]): DisplayEntity[] {
   const idsByName = new Map<string, Set<string>>();
   for (const { id, name, type } of rows) {

@@ -25,8 +25,8 @@ function makeLine(points: Point[], x: (minute: number) => number, y: (value: num
   return { path: segments.join(" "), isolated };
 }
 
-export function ServiceComparisonChart({ delta, totalMinutes, format, animate }: {
-  delta: MetricDelta; totalMinutes: number; format: Formatters; animate: boolean;
+export function PeriodComparisonChart({ delta, totalMinutes, format }: {
+  delta: MetricDelta; totalMinutes: number; format: Formatters;
 }) {
   const id = useId();
   const container = useRef<HTMLDivElement>(null);
@@ -44,6 +44,8 @@ export function ServiceComparisonChart({ delta, totalMinutes, format, animate }:
 
   const plotWidth = width - plotLeft - 30;
   const x = (minute: number) => plotLeft + minute / totalMinutes * plotWidth;
+  const unit = format.unit(delta.metric);
+  const axisUnit = unit === "%" ? "" : unit || "건";
   const model = useMemo(() => {
     const baselinePoints = delta.baseline?.points ?? [];
     const currentPoints = delta.current?.points ?? [];
@@ -51,7 +53,8 @@ export function ServiceComparisonChart({ delta, totalMinutes, format, animate }:
     const peak = Math.max(0, ...values);
     const targetStep = peak > 0 ? peak / 4 : 0.25;
     const scale = 10 ** Math.floor(Math.log10(targetStep));
-    const step = ([1, 2, 2.5, 5].find(n => n * scale >= targetStep) ?? 10) * scale;
+    const niceStep = ([1, 2, 2.5, 5].find(n => n * scale >= targetStep) ?? 10) * scale;
+    const step = unit === "" ? Math.max(1, Math.ceil(niceStep)) : niceStep;
     const levels = Math.ceil(peak / step) || 4;
     const y = (value: number) => plotBottom - (plotBottom - plotTop) * value / (levels * step);
     const toX = (minute: number) => plotLeft + minute / totalMinutes * plotWidth;
@@ -63,7 +66,7 @@ export function ServiceComparisonChart({ delta, totalMinutes, format, animate }:
       baselineValues: new Map(baselinePoints.map(point => [point.elapsedMinutes, point.value])),
       currentValues: new Map(currentPoints.map(point => [point.elapsedMinutes, point.value])),
     };
-  }, [delta, totalMinutes, plotWidth]);
+  }, [delta, totalMinutes, plotWidth, unit]);
 
   const elapsed = cursor == null ? undefined : model.times[cursor.index];
   const tickCount = width < 400 ? 3 : 6;
@@ -74,7 +77,7 @@ export function ServiceComparisonChart({ delta, totalMinutes, format, animate }:
   ];
 
   return (
-    <div ref={container} className="service-chart">
+    <div ref={container} className="period-comparison-chart">
       {!model.hasData ? <p role="status">두 기간 모두 이 지표의 데이터가 없습니다.</p> : (
         <>
           <div className="comparison-chart-legend" aria-label="그래프 범례">
@@ -94,7 +97,7 @@ export function ServiceComparisonChart({ delta, totalMinutes, format, animate }:
                 index: Math.max(0, Math.min(model.times.length - 1, (previous?.index ?? 0) + step)), keyboard: true,
               }));
             }}>
-            <svg className={`comparison-graph${animate ? " animate-series" : ""}`} width="100%" height={chartHeight}
+            <svg className="comparison-graph" width="100%" height={chartHeight}
               data-baseline={Boolean(model.baseline.path)}
               viewBox={`0 0 ${width} ${chartHeight}`} role="img" aria-label={graphLabel}
               onPointerMove={event => {
@@ -117,11 +120,11 @@ export function ServiceComparisonChart({ delta, totalMinutes, format, animate }:
                 <g className="comparison-gridline" key={tick}>
                   <line x1={plotLeft} x2={plotLeft + plotWidth} y1={model.y(tick)} y2={model.y(tick)} />
                   <text x={plotLeft - 8} y={model.y(tick)} textAnchor="end" dominantBaseline="middle">
-                    {tickNumber.format(tick)}{format.unit(delta.metric) === "%" ? "%" : ""}
+                    {tickNumber.format(tick)}{unit === "%" ? "%" : ""}
                   </text>
                 </g>
               ))}
-              {format.unit(delta.metric) === "ms" && <text x={plotLeft - 8} y={10} textAnchor="end">ms</text>}
+              {axisUnit && <text x={plotLeft - 8} y={10} textAnchor="end">{axisUnit}</text>}
               <g aria-label="경과 시간">
                 {Array.from({ length: tickCount + 1 }, (_, index) => {
                   const minute = totalMinutes * index / tickCount;

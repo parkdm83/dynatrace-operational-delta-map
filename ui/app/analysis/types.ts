@@ -1,5 +1,5 @@
 export type EntityType = "Service" | "Host";
-export type Metric = "latency" | "requests" | "failures" | "failureRate" | "cpuAverage" | "cpuPeak" | "memoryAverage";
+export type Metric = "latency" | "requests" | "failures" | "failureRate" | "cpuAverage" | "cpuPeak" | "memoryAverage" | "memoryPeak";
 export type Priority = "Critical" | "High" | "Medium" | "Low" | "Insufficient Data";
 export type Direction = "Degraded" | "Improved" | "Traffic change" | "Stable" | "Insufficient data";
 
@@ -46,7 +46,7 @@ export interface MetricDelta {
   percentage: number | null;
   status: "Comparable" | "New" | "Zero baseline" | "No baseline" | "No current data" | "Outside result limit";
 }
-export type ScoringMetric = Exclude<Metric, "requests" | "failures">;
+export type ScoringMetric = "latency" | "failureRate" | "cpuAverage" | "cpuPeak" | "memoryAverage";
 export type ScoreReason =
   | { kind: "metric"; metric: ScoringMetric; coverage: number; points: number }
   | { kind: "problem"; points: number }

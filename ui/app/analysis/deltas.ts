@@ -1,11 +1,11 @@
 import { getScoring } from "./priority.ts";
 import { includesStart } from "./periods.ts";
-import { scoring } from "./scoringConfig.ts";
+import { defaultComparisonCriteria, type ComparisonCriteria } from "./scoringConfig.ts";
 import type { EntityPeriod, EntityDelta, Metric, MetricDelta, Observation, Problem, Comparison, Window } from "./types.ts";
 
 const metricsByType: Record<EntityPeriod["type"], Metric[]> = {
   Service: ["latency", "failureRate", "requests", "failures"],
-  Host: ["cpuAverage", "cpuPeak", "memoryAverage"],
+  Host: ["cpuAverage", "cpuPeak", "memoryAverage", "memoryPeak"],
 };
 const hostUtilizationMetrics = ["cpuAverage", "memoryAverage"] as const;
 
@@ -37,7 +37,9 @@ export function analyzeEntities(
   problems: Problem[],
   comparison: Comparison,
   limits: { baseline: boolean; current: boolean; problems: boolean },
+  criteria: ComparisonCriteria = defaultComparisonCriteria,
 ): EntityDelta[] {
+  const minimumCoverage = criteria.minimumCoveragePercent / 100;
   const previous = new Map(baseline.map(row => [row.id, row]));
   const latest = new Map(current.map(row => [row.id, row]));
   const all = new Map([...previous, ...latest]);
@@ -59,11 +61,11 @@ export function analyzeEntities(
       return outsideLimit ? { ...delta, status: "Outside result limit" } : delta;
     });
     const comparisonProblems = related.get(id) ?? [];
-    const result = getScoring(type, metrics, comparisonProblems, !limits.problems);
+    const result = getScoring(type, metrics, comparisonProblems, !limits.problems, criteria);
     const requests = metrics.find(metric => metric.metric === "requests");
     const traffic = requests?.percentage != null
-      && Math.abs(requests.percentage) >= scoring.trafficThreshold
-      && Math.min(requests.baseline?.coverage ?? 0, requests.current?.coverage ?? 0) >= scoring.minimumCoverage;
+      && Math.abs(requests.percentage) >= criteria.trafficThreshold
+      && Math.min(requests.baseline?.coverage ?? 0, requests.current?.coverage ?? 0) >= minimumCoverage;
     const direction = result.score == null ? "Insufficient data" : result.degraded ? "Degraded"
       : result.improved ? "Improved" : traffic ? "Traffic change" : "Stable";
     const primary = metrics.find(({ metric }) => metric === result.primary);
@@ -71,7 +73,7 @@ export function analyzeEntities(
     const coverage = outsideLimit ? null : Math.min(display.baseline?.coverage ?? 0, display.current?.coverage ?? 0);
     const highUsage = type === "Host" ? hostUtilizationMetrics.flatMap(metric => {
       const usage = after?.observations[metric];
-      return usage?.value != null && usage.value >= scoring.highHostUsage && usage.coverage >= scoring.minimumCoverage
+      return usage?.value != null && usage.value >= criteria.highHostUsage && usage.coverage >= minimumCoverage
         ? [{ metric, value: usage.value }] : [];
     }) : [];
     return {

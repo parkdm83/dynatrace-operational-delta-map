@@ -113,7 +113,7 @@ export function RequestEvidence({ serviceId, metrics, comparison, format, demo }
   return (
     <section className="request-evidence">
       <div className="section-bar">
-        <Heading level={3} as="h2">변화가 큰 요청과 트레이스</Heading>
+        <Heading level={5} as="h3">변화가 큰 요청과 트레이스</Heading>
         <Button variant="accent" color="primary" disabled={loading || demo} onClick={() => { void search(); }}>
           {result ? "트레이스 다시 검색" : "대표 트레이스 검색"}
         </Button>

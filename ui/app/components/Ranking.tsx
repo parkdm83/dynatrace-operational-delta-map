@@ -2,7 +2,9 @@ import React, { useMemo, useState } from "react";
 import { Select, TextInput } from "@dynatrace/strato-components/forms";
 import { Surface } from "@dynatrace/strato-components/layouts";
 import { DataTable, type DataTableColumnDef } from "@dynatrace/strato-components/tables";
+import type { ComparisonCriteria } from "../analysis/scoringConfig";
 import type { Comparison } from "../analysis/types";
+import { DirectionBadge } from "./DirectionBadge";
 import type { DisplayEntity } from "./entityPresentation";
 import type { Formatters } from "./format";
 import { directionLabels, entityTypeLabels, metricLabels, priorityLabels } from "./labels";
@@ -40,8 +42,10 @@ export function RankingFilters({ filters, onChange }: {
   );
 }
 
-export function Ranking({ rows, select, comparison, format, problemsComplete, demo }: {
-  rows: DisplayEntity[]; select: (id: string) => void; comparison: Comparison; format: Formatters; problemsComplete: boolean; demo: boolean;
+export function Ranking({ rows, selectedId, select, comparison, format, criteria, problemsComplete, demo }: {
+  rows: DisplayEntity[]; selectedId: string | null; select: (id: string, trigger: HTMLElement) => void;
+  comparison: Comparison; format: Formatters; problemsComplete: boolean; demo: boolean;
+  criteria: ComparisonCriteria;
 }) {
   const tableRef = useDataReveal(rows);
   const [popup, setPopup] = useState<{ kind: "score" | "problems"; id: string } | null>(null);
@@ -60,7 +64,8 @@ export function Ranking({ rows, select, comparison, format, problemsComplete, de
       id: "name", header: "대상 이름", accessor: "name", width: 188,
       cell: ({ rowData }) => (
         <button className="entity-link" type="button"
-          title={rowData.shortId ? `${rowData.name} · ${rowData.id}` : rowData.name} onClick={() => select(rowData.id)}>
+          aria-expanded={rowData.id === selectedId} aria-controls={rowData.id === selectedId ? "entity-period-detail" : undefined}
+          title={rowData.shortId ? `${rowData.name} · ${rowData.id}` : rowData.name} onClick={event => select(rowData.id, event.currentTarget)}>
           <span className="entity-name-text">{rowData.name}</span>
           {rowData.shortId && <span className="entity-short-id">{rowData.shortId}</span>}
         </button>
@@ -71,7 +76,7 @@ export function Ranking({ rows, select, comparison, format, problemsComplete, de
       id: "metric", header: "기간 비교 결과", accessor: row => metricLabels[row.primary.metric], width: 152,
       cell: ({ rowData }) => (
         <span className="period-result">
-          <strong>{directionLabels[rowData.direction]}</strong>
+          <DirectionBadge direction={rowData.direction} />
           <small className="muted">{metricLabels[rowData.primary.metric]}</small>
         </span>
       ),
@@ -121,7 +126,7 @@ export function Ranking({ rows, select, comparison, format, problemsComplete, de
       id: "coverage", header: "데이터 수집률", accessor: row => row.coverage ?? undefined, width: 123, sortType: "number",
       cell: ({ rowData }) => <span>{format.coverage(rowData.coverage)}</span>,
     },
-  ], [format, select, problemsComplete, demo]);
+  ], [format, select, selectedId, problemsComplete, demo]);
 
   return (
     <Surface as="section" aria-label={rankingTitle} padding={12} className="workspace-panel">
@@ -134,7 +139,8 @@ export function Ranking({ rows, select, comparison, format, problemsComplete, de
         </div>
       ) : <p role="status">필터 조건에 맞는 대상이 없습니다.</p>}
       {popup && popupRow && (
-        <RankingPopup kind={popup.kind} row={popupRow} comparison={comparison.current} format={format} close={() => setPopup(null)} demo={demo} />
+        <RankingPopup kind={popup.kind} row={popupRow} comparison={comparison.current} format={format} criteria={criteria}
+          close={() => setPopup(null)} demo={demo} />
       )}
     </Surface>
   );

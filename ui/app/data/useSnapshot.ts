@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Comparison } from "../analysis/types.ts";
-import { demoSnapshot } from "./demo";
-import { loadSnapshot, type Snapshot } from "./grail";
+import { demoServiceHosts, demoSnapshot } from "./demo";
+import { loadServiceHosts, loadSnapshot, type Snapshot } from "./grail";
 
 interface Result {
   key: string;
@@ -38,4 +38,36 @@ export function useSnapshot(comparison: Comparison, demo: boolean, refresh: numb
   if (demoData) return { snapshot: demoData, loading: false };
   const latest = result?.key === key ? result : null;
   return { snapshot: latest?.snapshot, error: latest?.error, loading: latest == null };
+}
+
+export function useServiceHosts(serviceIds: readonly string[], comparison: Comparison, snapshot: Snapshot | undefined, demo: boolean) {
+  const request = useMemo(() => {
+    if (demo || !snapshot || serviceIds.length === 0) return null;
+    const hosts = snapshot.metrics.find(source => source.type === "Host");
+    const hostIds = [...new Set([...(hosts?.baseline.rows ?? []), ...(hosts?.current.rows ?? [])].map(host => host.id))];
+    return hostIds.length > 0 ? { comparison, serviceIds, hostIds } : null;
+  }, [comparison, demo, serviceIds, snapshot]);
+  const [result, setResult] = useState<{
+    request: NonNullable<typeof request>;
+    data: Awaited<ReturnType<typeof loadServiceHosts>>;
+  }>();
+
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    void loadServiceHosts(request.serviceIds, request.hostIds, request.comparison, controller.signal).then(data => {
+      if (!controller.signal.aborted) setResult({ request, data });
+    }).catch(() => {
+      if (!controller.signal.aborted) setResult({ request, data: { ids: new Set(), incomplete: true } });
+    });
+    return () => controller.abort();
+  }, [request]);
+
+  const data = result?.request === request ? result.data : undefined;
+  const ids = useMemo(() => demo ? demoServiceHosts(serviceIds) : data?.ids ?? new Set<string>(), [data, demo, serviceIds]);
+  return {
+    ids,
+    loading: request != null && data == null,
+    incomplete: data?.incomplete === true,
+  };
 }

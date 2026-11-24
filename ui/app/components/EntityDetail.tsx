@@ -1,91 +1,70 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@dynatrace/strato-components/buttons";
-import { XYChart } from "@dynatrace/strato-components/charts";
 import { Select } from "@dynatrace/strato-components/forms";
-import { Sheet } from "@dynatrace/strato-components/overlays";
+import { Surface, TitleBar } from "@dynatrace/strato-components/layouts";
+import { SimpleTable, type SimpleTableColumnDef } from "@dynatrace/strato-components/tables";
 import { Heading } from "@dynatrace/strato-components/typography";
-import { hour } from "../analysis/periods.ts";
+import { ChevronRightIcon, HostsIcon, ServicesIcon, XmarkIcon } from "@dynatrace/strato-icons";
+import { minute } from "../analysis/periods.ts";
 import { changedServiceMetrics } from "../analysis/requestEvidence";
-import type { Comparison, Metric, MetricDelta } from "../analysis/types.ts";
+import type { Comparison, MetricDelta } from "../analysis/types.ts";
 import type { DisplayEntity } from "./entityPresentation";
 import type { Formatters } from "./format";
-import { metricLabels, periodLabels } from "./labels";
+import { directionLabels, entityTypeLabels, metricLabels, periodLabels } from "./labels";
+import { PeriodComparisonChart } from "./PeriodComparisonChart";
 import { RequestEvidence } from "./RequestEvidence";
-import { ServiceComparisonChart } from "./ServiceComparisonChart";
-import { useDataReveal } from "./useDataReveal";
 
-const elapsedAxisLabel = "경과 시간";
+type RequestCountRow = { metric: string; baseline: string; current: string; change: string };
 
-function MetricChart({ delta, hours, format }: { delta: MetricDelta; hours: number; format: Formatters }) {
-  const chartRef = useRef<HTMLDivElement>(null);
-  const data = [
-    ...(delta.baseline?.points ?? []).map(point => ({ ...point, period: periodLabels.baseline })),
-    ...(delta.current?.points ?? []).map(point => ({ ...point, period: periodLabels.current })),
-  ].filter(point => point.value != null).map(point => ({
-    from: point.elapsedMinutes / 60, to: point.elapsedEndMinutes / 60, value: point.value, period: point.period,
-  })).filter(point => point.to > point.from);
-  const hasData = data.length > 0;
-
-  useLayoutEffect(() => {
-    const chart = chartRef.current;
-    if (!chart) return;
-
-    // Strato hardcodes the accessible axis name separately from XAxis.label.
-    const localizeAxis = () => {
-      chart.querySelector('[role="group"][aria-label="Bottom axis"]')
-        ?.setAttribute("aria-label", elapsedAxisLabel);
-    };
-    localizeAxis();
-    const observer = new MutationObserver(localizeAxis);
-    observer.observe(chart, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label"] });
-    return () => observer.disconnect();
-  }, [hasData]);
-
-  if (!hasData) return <p role="status">두 기간 모두 이 지표의 데이터가 없습니다.</p>;
-  const unit = format.unit(delta.metric);
-  return (
-    <div ref={chartRef}>
-      <XYChart data={data} height={238} aria-label={`${elapsedAxisLabel}별 ${metricLabels[delta.metric]} 비교 그래프`}>
-        <XYChart.LineSeries xAxisId="elapsed" yAxisId="value" x0Accessor="from" x1Accessor="to"
-          y0Accessor="value" nameAccessor="period" seriesIdAccessor="period" pointsDisplay="always" />
-        <XYChart.XAxis id="elapsed" type="numerical" position="bottom" label={`${elapsedAxisLabel}(시간)`} min={0}
-          max={hours} formatter={format.number} gapPolicy={{ threshold: 0.000001 }} />
-        <XYChart.YAxis id="value" type="numerical" position="left" label={unit || "건수"} formatter={format.number} />
-      </XYChart>
-    </div>
-  );
-}
+const requestCountColumns: SimpleTableColumnDef<RequestCountRow>[] = [
+  { id: "metric", header: "항목", accessor: "metric" },
+  { id: "baseline", header: periodLabels.baseline, accessor: "baseline", alignment: "right" },
+  { id: "current", header: periodLabels.current, accessor: "current", alignment: "right" },
+  { id: "change", header: "변화율", accessor: "change", alignment: "right" },
+];
 
 function MetricValues({ delta, format }: { delta: MetricDelta; format: Formatters }) {
   return (
-    <div className="detail-metric-values">
-      <div><span>{periodLabels.baseline}</span><strong>{format.value(delta.metric, delta.baseline?.value)}</strong></div>
-      <div><span>{periodLabels.current}</span><strong>{format.value(delta.metric, delta.current?.value)}</strong></div>
-      <div><span>변화</span><strong>{format.change(delta)}</strong></div>
-    </div>
+    <dl className="detail-metric-values">
+      <div><dt>{periodLabels.baseline}</dt><dd>{format.value(delta.metric, delta.baseline?.value)}</dd></div>
+      <div><dt>{periodLabels.current}</dt><dd>{format.value(delta.metric, delta.current?.value)}</dd></div>
+      <div><dt>변화</dt><dd>{format.change(delta)}</dd></div>
+    </dl>
   );
 }
 
-function SelectableComparison({ metrics, initialMetric, hours, format }: {
-  metrics: MetricDelta[]; initialMetric: Metric; hours: number; format: Formatters;
+function ServiceRequestCounts({ metrics, totalMinutes, format }: {
+  metrics: MetricDelta[]; totalMinutes: number; format: Formatters;
 }) {
-  const [metric, setMetric] = useState<string>(initialMetric);
+  const [showChart, setShowChart] = useState(false);
+  const [metric, setMetric] = useState<string>("requests");
   const delta = metrics.find(item => item.metric === metric) ?? metrics[0];
-  const chartMotionRef = useDataReveal(delta.metric);
+  const rows = useMemo(() => metrics.map(item => ({
+    metric: metricLabels[item.metric],
+    baseline: format.value(item.metric, item.baseline?.value),
+    current: format.value(item.metric, item.current?.value),
+    change: format.change(item),
+  })), [metrics, format]);
+
   return (
-    <section>
-      <div className="section-bar">
-        <Heading level={3} as="h2">지표 비교</Heading>
-        <Select value={metric} aria-label="그래프 지표 선택" onChange={next => { if (next != null) setMetric(next); }}>
-          <Select.Content>
-            {metrics.map(({ metric }) => <Select.Option key={metric} value={metric}>{metricLabels[metric]}</Select.Option>)}
-          </Select.Content>
-        </Select>
-      </div>
-      <MetricValues key={delta.metric} delta={delta} format={format} />
-      <div className="detail-chart" ref={chartMotionRef}>
-        <MetricChart delta={delta} hours={hours} format={format} />
-      </div>
+    <section className="request-counts" aria-label="요청 건수 비교">
+      <Heading level={5} as="h3">요청 건수 비교</Heading>
+      <SimpleTable className="request-counts-table" data={rows} columns={requestCountColumns} variant={{ rowDensity: "condensed" }} />
+      {delta && (
+        <details className="detail-counts" onToggle={event => setShowChart(event.currentTarget.open)}>
+          <summary>시간대별 보기</summary>
+          {showChart && (
+            <div className="request-count-chart">
+              <Select value={delta.metric} aria-label="시간대별 요청 지표" onChange={next => { if (next != null) setMetric(next); }}>
+                <Select.Content>
+                  {metrics.map(item => <Select.Option key={item.metric} value={item.metric}>{metricLabels[item.metric]}</Select.Option>)}
+                </Select.Content>
+              </Select>
+              <PeriodComparisonChart key={delta.metric} delta={delta} totalMinutes={totalMinutes} format={format} />
+            </div>
+          )}
+        </details>
+      )}
     </section>
   );
 }
@@ -93,43 +72,55 @@ function SelectableComparison({ metrics, initialMetric, hours, format }: {
 export function EntityDetail({ entity, comparison, format, close, demo }: {
   entity: DisplayEntity; comparison: Comparison; format: Formatters; close: () => void; demo: boolean;
 }) {
-  const [animate, setAnimate] = useState(true);
-  const [showCounts, setShowCounts] = useState(false);
-  const hours = (comparison.current.end - comparison.current.start) / hour;
-  const serviceMetrics = entity.metrics.filter(({ metric }) => metric === "latency" || metric === "failureRate");
+  const detailRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => { detailRef.current?.focus({ preventScroll: true }); }, []);
+  const totalMinutes = (comparison.current.end - comparison.current.start) / minute;
+  const isService = entity.type === "Service";
+  const comparisonMetrics = isService
+    ? entity.metrics.filter(({ metric }) => metric === "latency" || metric === "failureRate")
+    : entity.metrics;
   const countMetrics = entity.metrics.filter(({ metric }) => metric === "requests" || metric === "failures");
   const title = entity.shortId ? `${entity.name} · ${entity.shortId}` : entity.name;
+  const EntityIcon = isService ? ServicesIcon : HostsIcon;
 
   return (
-    <Sheet show title={title} aria-label={`${title} 기간 비교`} onDismiss={close}
-      className="entity-sheet" actions={<Button onClick={close}>닫기</Button>}>
-      <div className="detail-content">
-        <dl className="detail-periods">
-          <div><dt>{periodLabels.baseline}</dt><dd>{format.range(comparison.baseline)}</dd></div>
-          <div><dt>{periodLabels.current}</dt><dd>{format.range(comparison.current)}</dd></div>
-        </dl>
-        {entity.type === "Service" ? (
-          <>
-            {changedServiceMetrics(serviceMetrics).length > 0 && (
-              <RequestEvidence serviceId={entity.id} metrics={entity.metrics} comparison={comparison} format={format} demo={demo} />
-            )}
-            <div className="comparison-motion-controls">
-              <Button onClick={() => setAnimate(previous => !previous)}>{animate ? "그래프 효과 끄기" : "그래프 효과 켜기"}</Button>
-            </div>
-            {serviceMetrics.map(delta => (
-              <section key={delta.metric}>
-                <Heading level={3} as="h2">{metricLabels[delta.metric]} 비교</Heading>
-                <MetricValues delta={delta} format={format} />
-                <ServiceComparisonChart delta={delta} totalMinutes={hours * 60} format={format} animate={animate} />
-              </section>
-            ))}
-            <details className="detail-counts" onToggle={event => setShowCounts(event.currentTarget.open)}>
-              <summary>요청 수와 실패 요청 수</summary>
-              {showCounts && <SelectableComparison metrics={countMetrics} initialMetric="requests" hours={hours} format={format} />}
-            </details>
-          </>
-        ) : <SelectableComparison metrics={entity.metrics} initialMetric={entity.primary.metric} hours={hours} format={format} />}
-      </div>
-    </Sheet>
+    <div className="entity-detail" onKeyDown={event => {
+      if (event.key === "Escape" && !event.defaultPrevented) { event.stopPropagation(); close(); }
+    }}>
+      <section id="entity-period-detail" ref={detailRef} tabIndex={-1} className="detail-content" aria-label={`${title} 기간 비교`}>
+        <header className="entity-detail-header">
+          <TitleBar showDivider={false}>
+            <TitleBar.Prefix><EntityIcon className="entity-detail-icon" aria-hidden="true" /></TitleBar.Prefix>
+            <TitleBar.Title>{title}</TitleBar.Title>
+            <TitleBar.Subtitle>{entityTypeLabels[entity.type]} · {directionLabels[entity.direction]}</TitleBar.Subtitle>
+            <TitleBar.Action>
+              <Button aria-label="상세 닫기" onClick={close}><XmarkIcon aria-hidden="true" /></Button>
+            </TitleBar.Action>
+          </TitleBar>
+          <dl className="detail-periods">
+            <div><dt>{periodLabels.baseline}</dt><dd>{format.range(comparison.baseline)}</dd></div>
+            <div><dt>{periodLabels.current}</dt><dd>{format.range(comparison.current)}</dd></div>
+          </dl>
+        </header>
+        {isService && changedServiceMetrics(comparisonMetrics).length > 0 && (
+          <RequestEvidence serviceId={entity.id} metrics={entity.metrics} comparison={comparison} format={format} demo={demo} />
+        )}
+        <div className="detail-comparison-charts">
+          {comparisonMetrics.map(delta => (
+            <Surface as="section" key={delta.metric} padding={12} className="detail-chart-card">
+              <Heading level={5} as="h3">{metricLabels[delta.metric]} 비교</Heading>
+              <MetricValues delta={delta} format={format} />
+              <PeriodComparisonChart delta={delta} totalMinutes={totalMinutes} format={format} />
+            </Surface>
+          ))}
+        </div>
+        {isService && countMetrics.length > 0 && (
+          <ServiceRequestCounts metrics={countMetrics} totalMinutes={totalMinutes} format={format} />
+        )}
+      </section>
+      <Button className="entity-detail-close-rail" width="full" aria-label="상세 접기" title="상세 접기" onClick={close}>
+        <ChevronRightIcon aria-hidden="true" />
+      </Button>
+    </div>
   );
 }

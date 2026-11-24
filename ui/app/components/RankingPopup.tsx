@@ -3,7 +3,7 @@ import { Button } from "@dynatrace/strato-components/buttons";
 import { Modal } from "@dynatrace/strato-components/overlays";
 import { Link } from "@dynatrace/strato-components/typography";
 import React from "react";
-import { scoring } from "../analysis/scoringConfig";
+import { scoring, type ComparisonCriteria } from "../analysis/scoringConfig";
 import type { Problem, ScoreReason, Window } from "../analysis/types";
 import type { DisplayEntity } from "./entityPresentation";
 import type { Formatters } from "./format";
@@ -33,18 +33,18 @@ export function ProblemSummary({ problem, scored, demo }: { problem: Problem; sc
   );
 }
 
-function explain(reason: ScoreReason, row: DisplayEntity, format: Formatters) {
-  const coverage = format.coverage(scoring.minimumCoverage);
+function explain(reason: ScoreReason, row: DisplayEntity, format: Formatters, criteria: ComparisonCriteria) {
+  const coverage = `${format.number(criteria.minimumCoveragePercent)}%`;
   switch (reason.kind) {
     case "metric": {
       const delta = row.metrics.find(item => item.metric === reason.metric);
-      const threshold = scoring[reason.metric].threshold;
+      const threshold = criteria[reason.metric];
       const unit = reason.metric === "latency" ? "%" : "%p";
       const change = delta ? ` ${format.change(delta)}` : "";
       return `${metricLabels[reason.metric]}${change} (악화 기준 ${format.number(threshold)}${unit}, 수집률 ${format.coverage(reason.coverage)}) · +${format.integer(reason.points)}점`;
     }
     case "problem": return `비교 기간에 관련 Davis 문제 ${format.integer(row.comparisonProblems.length)}건 확인 · 대상당 한 번 +${format.integer(reason.points)}점`;
-    case "volume": return `서비스 점수 산정에는 두 기간 각각 요청 ${format.integer(scoring.minimumRequests)}건 이상이 필요합니다.`;
+    case "volume": return `서비스 점수 산정에는 두 기간 각각 요청 ${format.integer(criteria.minimumRequests)}건 이상이 필요합니다.`;
     case "requestCoverage": return `두 기간 중 요청 수 지표의 수집률이 ${coverage} 미만인 기간이 있습니다.`;
     case "metricCoverage": return `일부 지표는 두 기간의 값과 ${coverage} 이상의 수집률이 확보되지 않아 비교에서 제외했습니다.`;
     case "incompleteProblems": return "관련 문제 조회가 일부 누락되어 Davis 문제 가점을 제외했습니다.";
@@ -87,8 +87,9 @@ function RelatedProblems({ row, comparison, format, demo }: {
   );
 }
 
-export function RankingPopup({ kind, row, comparison, format, close, demo }: {
+export function RankingPopup({ kind, row, comparison, format, criteria, close, demo }: {
   kind: "score" | "problems"; row: DisplayEntity; comparison: Window; format: Formatters; close: () => void; demo: boolean;
+  criteria: ComparisonCriteria;
 }) {
   const title = kind === "score" ? "우선순위 점수 근거" : "비교 기간 Davis 문제";
   return (
@@ -101,7 +102,7 @@ export function RankingPopup({ kind, row, comparison, format, close, demo }: {
             <p>{priorityLabels[row.priority]}{row.score != null && ` · ${format.integer(row.score)}점`}</p>
             <ul>
               {row.reasons.map(reason => (
-                <li key={reason.kind === "metric" ? reason.metric : reason.kind}>{explain(reason, row, format)}</li>
+                <li key={reason.kind === "metric" ? reason.metric : reason.kind}>{explain(reason, row, format, criteria)}</li>
               ))}
               {row.comparisonProblems.length === 0 && !row.reasons.some(reason => reason.kind === "incompleteProblems") && (
                 <li>비교 기간에 이 대상과 연결된 Davis 문제는 0건입니다.</li>

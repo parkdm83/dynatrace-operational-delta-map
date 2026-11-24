@@ -19,6 +19,18 @@ const hosts = [
   { name: "compute-prod-14", average: [36, 37], peak: [61, 62], memory: [49, 73] },
 ];
 
+const serviceHosts = new Map([
+  ["checkout-api", ["compute-prod-07", "compute-prod-11"]],
+  ["identity-gateway", ["compute-prod-07"]],
+  ["catalog-search", ["compute-prod-11", "compute-prod-14"]],
+  ["telemetry-router", ["edge-worker-03"]],
+  ["inventory-sync", ["batch-node-02"]],
+]);
+
+export function demoServiceHosts(serviceIds: readonly string[]) {
+  return new Set(serviceIds.flatMap(id => serviceHosts.get(id) ?? []));
+}
+
 function bins(value: number | null, index: number, isCount = false) {
   if (value == null) return Array<null>(24).fill(null);
   return Array.from({ length: 24 }, (_, bin) => isCount
@@ -39,12 +51,18 @@ export function demoSnapshot(comparison: Comparison, queriedAt = Date.now()): Sn
           failures: bins(service.failures[period], index, true).map(count => count === 0 ? null : count),
         };
       })
-      : hosts.map((host, index) => ({
-        ...timing, id: host.name, name: host.name, cpuAverageTotal: host.average[period],
-        cpuPeakTotal: host.peak[period], cpuAverage: bins(host.average[period], index),
-        cpuPeak: bins(host.peak[period], index).map(value => value == null ? null : Math.min(host.peak[period], value)),
-        memoryAverageTotal: host.memory[period], memoryAverage: bins(host.memory[period], index),
-      }));
+      : hosts.map((host, index) => {
+        const memoryAverage = bins(host.memory[period], index);
+        const memoryPeak = memoryAverage.map(value => value == null ? null : Math.min(100, value + 6));
+        const observedPeaks = memoryPeak.filter(value => value != null);
+        return {
+          ...timing, id: host.name, name: host.name, cpuAverageTotal: host.average[period],
+          cpuPeakTotal: host.peak[period], cpuAverage: bins(host.average[period], index),
+          cpuPeak: bins(host.peak[period], index).map(value => value == null ? null : Math.min(host.peak[period], value)),
+          memoryAverageTotal: host.memory[period], memoryAverage,
+          memoryPeakTotal: observedPeaks.length > 0 ? Math.max(...observedPeaks) : null, memoryPeak,
+        };
+      });
     return { rows: rows.map(row => decodeEntity(row, type, window)).filter(row => row != null), limited: false };
   };
   const { current, baseline } = comparison;

@@ -14,6 +14,7 @@ export const metricLabels: Record<Metric, string> = {
   cpuAverage: "평균 CPU 사용률",
   cpuPeak: "최대 CPU 사용률",
   memoryAverage: "평균 메모리 사용률",
+  memoryPeak: "최대 메모리 사용률",
 };
 
 export const directionLabels: Record<Direction, string> = {
@@ -23,6 +24,14 @@ export const directionLabels: Record<Direction, string> = {
   Stable: "변화 기준 이내",
   "Insufficient data": "데이터 부족",
 };
+
+export const directionIndicators = {
+  Degraded: { tone: "degraded", symbol: "×" },
+  Improved: { tone: "improved", symbol: "✓" },
+  "Traffic change": { tone: "traffic", symbol: "↔" },
+  Stable: { tone: "neutral", symbol: "=" },
+  "Insufficient data": { tone: "insufficient", symbol: "?" },
+} satisfies Record<Direction, { tone: string; symbol: string }>;
 
 export const priorityLabels: Record<Priority, string> = {
   Critical: "긴급",

@@ -1,4 +1,4 @@
-import { scoring } from "./scoringConfig.ts";
+import { defaultComparisonCriteria, scoring, type ComparisonCriteria } from "./scoringConfig.ts";
 import type { Metric, MetricDelta, EntityType, Problem, Priority, ScoreReason } from "./types.ts";
 
 const signalMetrics = {
@@ -11,23 +11,25 @@ export function getScoring(
   metrics: MetricDelta[],
   currentProblems: Problem[],
   problemsComplete: boolean,
+  criteria: ComparisonCriteria = defaultComparisonCriteria,
 ) {
   const get = (key: Metric) => metrics.find(({ metric }) => key === metric);
   const requestMetric = get("requests");
   const requestVolume = Math.min(requestMetric?.baseline?.value ?? 0, requestMetric?.current?.value ?? 0);
-  const volumeEnough = type === "Host" || requestVolume >= scoring.minimumRequests;
+  const minimumCoverage = criteria.minimumCoveragePercent / 100;
+  const volumeEnough = type === "Host" || requestVolume >= criteria.minimumRequests;
   const requestCoverageEnough = type === "Host"
-    || Math.min(requestMetric?.baseline?.coverage ?? 0, requestMetric?.current?.coverage ?? 0) >= scoring.minimumCoverage;
+    || Math.min(requestMetric?.baseline?.coverage ?? 0, requestMetric?.current?.coverage ?? 0) >= minimumCoverage;
   const signals = signalMetrics[type].map(metric => {
     const delta = get(metric);
     const coverage = Math.min(delta?.baseline?.coverage ?? 0, delta?.current?.coverage ?? 0);
     const change = metric === "latency" ? delta?.percentage : delta?.absolute;
     const rule = scoring[metric];
-    const ratio = volumeEnough && requestCoverageEnough && coverage >= scoring.minimumCoverage && change != null
-      ? change / rule.threshold
+    const ratio = volumeEnough && requestCoverageEnough && coverage >= minimumCoverage && change != null
+      ? change / criteria[metric]
       : null;
     const points = ratio != null && ratio >= 1
-      ? Math.round(Math.min(rule.maximum, rule.points * ratio) * coverage)
+      ? Math.max(1, Math.round(Math.min(rule.maximum, rule.points * ratio) * coverage))
       : 0;
     return { metric, coverage, ratio, points };
   });
