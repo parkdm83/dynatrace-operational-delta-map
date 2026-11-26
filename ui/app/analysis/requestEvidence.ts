@@ -28,6 +28,19 @@ export interface EvidenceEndpoint {
 }
 type EvidenceSignal = { metric: EvidenceMetric; change: number };
 
+export function compareEndpointWindows(baseline: EndpointReading[], current: EndpointReading[]): EvidenceEndpoint[] {
+  const before = new Map(baseline.map(endpoint => [endpoint.name, endpoint]));
+  const after = new Map(current.map(endpoint => [endpoint.name, endpoint]));
+  const names = new Set([...before.keys(), ...after.keys()]);
+  const traffic = (row: EvidenceEndpoint) => Math.max(row.baseline?.requests ?? 0, row.current?.requests ?? 0);
+  return Array.from(names, (name): EvidenceEndpoint => {
+    const baseline = before.get(name) ?? null;
+    const current = after.get(name) ?? null;
+    const focus = (baseline?.failures ?? 0) > 0 || (current?.failures ?? 0) > 0 ? "failureRate" : "latency";
+    return { name, baseline, current, focus };
+  }).sort((a, b) => traffic(b) - traffic(a) || a.name.localeCompare(b.name));
+}
+
 export function changedServiceMetrics(metrics: MetricDelta[]): EvidenceSignal[] {
   return metrics.flatMap(({ metric, absolute }) =>
     (metric === "latency" || metric === "failureRate") && absolute != null && absolute !== 0

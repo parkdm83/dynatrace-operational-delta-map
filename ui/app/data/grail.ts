@@ -5,10 +5,14 @@ import {
   type QueryResult,
 } from "@dynatrace-sdk/client-query";
 import { binMinutes, includesStart } from "../analysis/periods.ts";
-import { endpointCandidateLimit, selectEvidenceEndpoints, type EvidenceEndpoint, type TraceExample } from "../analysis/requestEvidence";
+import { compareEndpointWindows, endpointCandidateLimit, selectEvidenceEndpoints, type EvidenceEndpoint, type TraceExample } from "../analysis/requestEvidence.ts";
 import type { Comparison, EntityPeriod, EntityType, MetricDelta, Problem, Window } from "../analysis/types.ts";
-import { decodeEndpoint, decodeEntity, decodeProblem, decodeServiceHost, decodeTraceExample } from "./decode";
-import { endpointMetricsQuery, endpointTraceQuery, entityLimit, metricsQuery, problemLimit, problemRefreshInterval, problemsQuery, serviceHostsQuery } from "./queries";
+import { decodeEndpoint, decodeEntity, decodeProblem, decodeService, decodeServiceHost, decodeTraceExample } from "./decode.ts";
+import { endpointMetricsQuery, endpointTraceQuery, entityLimit, metricsQuery, problemLimit, problemRefreshInterval, problemsQuery, serviceHostsQuery, serviceSearchLimit, serviceSearchQuery } from "./queries.ts";
+
+// Keep each scoped metrics response below the byte budget, even at 1,500 bins.
+const scopedMetricsBatchSize = 40;
+const topologyLimit = 10_000;
 
 export interface DataSlice<T> {
   rows: T[];
@@ -23,18 +27,23 @@ export interface EntityComparison {
 }
 export interface Snapshot {
   metrics: EntityComparison[];
+  topology?: DataSlice<string>;
   problems: Problem[];
   baselineProblems: DataSlice<Problem>;
   currentProblems: DataSlice<Problem>;
   queriedAt: number;
 }
 
-export interface RequestEvidenceResult {
+export interface EndpointComparisonResult {
   endpoints: EvidenceEndpoint[];
   endpointWarning?: string;
-  traces?: Record<"baseline" | "current", DataSlice<TraceExample>>;
 }
 
+export type EndpointTraces = Record<"baseline" | "current", DataSlice<TraceExample>>;
+
+export interface RequestEvidenceResult extends EndpointComparisonResult {
+  traces?: EndpointTraces;
+}
 class QueryError extends Error {}
 
 async function execute(query: string, window: Window, cap: number, signal: AbortSignal): Promise<QueryResult> {
@@ -100,17 +109,24 @@ async function read<T>(
   }
 }
 
-export async function loadRequestEvidence(serviceId: string, metrics: MetricDelta[], comparison: Comparison, signal: AbortSignal): Promise<RequestEvidenceResult> {
-  const query = endpointMetricsQuery(serviceId);
-  const readEndpoints = (window: Window) => read(query, window, endpointCandidateLimit, "storage:metrics:read", decodeEndpoint, signal);
+async function loadEndpointReadings(serviceId: string, comparison: Comparison, signal: AbortSignal, interval?: number) {
+  const query = endpointMetricsQuery(serviceId, interval);
+  const readEndpoints = (window: Window) => read(query, window, endpointCandidateLimit, "storage:metrics:read",
+    row => decodeEndpoint(row, interval == null ? undefined : window), signal);
   const [baseline, current] = await Promise.all([readEndpoints(comparison.baseline), readEndpoints(comparison.current)]);
   const warnings = [baseline.error ?? baseline.notice, current.error ?? current.notice].filter(Boolean);
   const complete = !baseline.limited && !current.limited;
   const endpointWarning = [...new Set(warnings)].join(" ") || (complete ? undefined
     : `기간별 요청 수 상위 ${endpointCandidateLimit}개까지 비교했습니다.`);
-  const endpoints = selectEvidenceEndpoints(baseline.rows, current.rows, metrics, complete);
-  if (endpoints.length === 0) return { endpoints, endpointWarning };
+  return { baseline, current, complete, endpointWarning };
+}
 
+export async function loadIntervalRequestEvidence(serviceId: string, comparison: Comparison, interval: number, signal: AbortSignal): Promise<EndpointComparisonResult> {
+  const { baseline, current, endpointWarning } = await loadEndpointReadings(serviceId, comparison, signal, interval);
+  return { endpoints: compareEndpointWindows(baseline.rows, current.rows), endpointWarning };
+}
+
+export async function loadEndpointTraces(serviceId: string, endpoints: EvidenceEndpoint[], comparison: Comparison, signal: AbortSignal): Promise<EndpointTraces> {
   const traceRead = (period: "baseline" | "current") => {
     const candidates = endpoints.filter(endpoint => endpoint[period] != null);
     const window = comparison[period];
@@ -118,43 +134,75 @@ export async function loadRequestEvidence(serviceId: string, metrics: MetricDelt
     return read(endpointTraceQuery(serviceId, candidates, period, window), window, candidates.length,
       "storage:spans:read", decodeTraceExample, signal);
   };
-  const [baselineTraces, currentTraces] = await Promise.all([traceRead("baseline"), traceRead("current")]);
-  return { endpoints, endpointWarning, traces: { baseline: baselineTraces, current: currentTraces } };
+  const [baseline, current] = await Promise.all([traceRead("baseline"), traceRead("current")]);
+  return { baseline, current };
 }
 
-export async function loadServiceHosts(serviceIds: readonly string[], hostIds: readonly string[], comparison: Comparison, signal: AbortSignal) {
-  const query = serviceHostsQuery(serviceIds, hostIds);
-  const periods = await Promise.all([comparison.baseline, comparison.current].map(window =>
-    read(query, window, hostIds.length, "storage:smartscape:read", decodeServiceHost, signal)));
+export async function loadRequestEvidence(serviceId: string, metrics: MetricDelta[], comparison: Comparison, signal: AbortSignal): Promise<RequestEvidenceResult> {
+  const { baseline, current, complete, endpointWarning } = await loadEndpointReadings(serviceId, comparison, signal);
+  const endpoints = selectEvidenceEndpoints(baseline.rows, current.rows, metrics, complete);
+  const traces = endpoints.length ? await loadEndpointTraces(serviceId, endpoints, comparison, signal) : undefined;
+  return { endpoints, endpointWarning, traces };
+}
+
+function mergeSlices<T>(parts: DataSlice<T>[]): DataSlice<T> {
+  const messages = (key: "notice" | "error") => [...new Set(parts.flatMap(part => part[key] ? [part[key]] : []))].join(" ") || undefined;
   return {
-    ids: new Set(periods.flatMap(period => period.rows)),
-    incomplete: periods.some(period => period.limited),
+    rows: parts.flatMap(part => part.rows),
+    limited: parts.some(part => part.limited),
+    notice: messages("notice"),
+    error: messages("error"),
   };
 }
 
-export async function loadSnapshot(comparison: Comparison, signal: AbortSignal): Promise<Snapshot> {
+export async function searchServices(term: string, comparison: Comparison, signal: AbortSignal) {
+  const query = serviceSearchQuery(term);
+  const matches = mergeSlices(await Promise.all([comparison.baseline, comparison.current].map(window =>
+    read(query, window, serviceSearchLimit, "storage:smartscape:read", decodeService, signal))));
+  return { ...matches, rows: [...new Map(matches.rows.map(row => [row.id, row])).values()] };
+}
+
+async function loadServiceHosts(serviceIds: readonly string[], comparison: Comparison, signal: AbortSignal) {
+  const query = serviceHostsQuery(serviceIds);
+  const matches = mergeSlices(await Promise.all([comparison.baseline, comparison.current].map(window =>
+    read(query, window, topologyLimit, "storage:smartscape:read", decodeServiceHost, signal))));
+  return { ...matches, rows: [...new Set(matches.rows)] };
+}
+
+export async function loadSnapshot(comparison: Comparison, signal: AbortSignal, serviceIds: readonly string[] = []): Promise<Snapshot> {
   const { baseline, current } = comparison;
   const interval = binMinutes(comparison);
   if (!interval) throw new Error("선택한 기간이 Grail 집계 경계와 맞지 않습니다.");
-  const types: EntityType[] = ["Service", "Host"];
-  const metricReads = types.map(async type => {
-    const readWindow = (window: Window) => read(metricsQuery(type, interval), window, entityLimit,
-      "storage:metrics:read 및 storage:smartscape:read",
-      row => decodeEntity(row, type, window, interval), signal);
-    const [baseline, current] = await Promise.all([readWindow(comparison.baseline), readWindow(comparison.current)]);
-    return { type, baseline, current };
-  });
+  const readMetrics = async (type: EntityType, ids?: readonly string[]): Promise<EntityComparison> => {
+    const readWindow = async (window: Window) => {
+      const readBatch = (batch?: readonly string[]) => read(metricsQuery(type, interval, batch), window,
+        batch?.length ?? entityLimit, "storage:metrics:read 및 storage:smartscape:read",
+        row => decodeEntity(row, type, window, interval), signal);
+      if (ids === undefined) return readBatch();
+      const parts: DataSlice<EntityPeriod>[] = [];
+      for (let offset = 0; offset < ids.length; offset += scopedMetricsBatchSize) {
+        parts.push(await readBatch(ids.slice(offset, offset + scopedMetricsBatchSize)));
+      }
+      return mergeSlices(parts);
+    };
+    const [before, after] = await Promise.all([readWindow(baseline), readWindow(current)]);
+    return { type, baseline: before, current: after };
+  };
+  const topologyRead = serviceIds.length > 0 ? loadServiceHosts(serviceIds, comparison, signal) : Promise.resolve(undefined);
+  const metricReads = [readMetrics("Service", serviceIds.length > 0 ? serviceIds : undefined),
+    topologyRead.then(topology => readMetrics("Host", topology?.rows))];
   const readProblems = (window: Window) => read(problemsQuery(window), {
     start: window.start - problemRefreshInterval,
     end: Math.min(window.end + problemRefreshInterval, Date.now()),
   }, problemLimit, "storage:events:read", decodeProblem, signal);
-  const [metrics, baselineProblems, currentProblems] = await Promise.all([
-    Promise.all(metricReads), readProblems(baseline), readProblems(current),
+  const [metrics, baselineProblems, currentProblems, topology] = await Promise.all([
+    Promise.all(metricReads), readProblems(baseline), readProblems(current), topologyRead,
   ]);
   const problems = new Map([...baselineProblems.rows, ...currentProblems.rows].map(problem => [problem.key, problem]));
   const uniqueProblems = [...problems.values()].sort((a, b) => b.start - a.start);
   return {
     metrics,
+    topology,
     problems: uniqueProblems,
     baselineProblems: { ...baselineProblems, rows: uniqueProblems.filter(problem => includesStart(baseline, problem.start)) },
     currentProblems: { ...currentProblems, rows: uniqueProblems.filter(problem => includesStart(current, problem.start)) },

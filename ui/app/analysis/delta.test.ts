@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { queryExecutionClient } from "@dynatrace-sdk/client-query";
 import { scopeRowsToServices, withShortServiceIds } from "../components/entityPresentation.ts";
 import { createFormatters } from "../components/format.ts";
 import { decodeEndpoint, decodeEntity, decodeProblem, decodeTraceExample } from "../data/decode.ts";
 import { demoServiceHosts, demoSnapshot } from "../data/demo.ts";
-import { endpointMetricsQuery, endpointTraceQuery, metricsQuery, serviceHostsQuery } from "../data/queries.ts";
+import { loadEndpointTraces, loadIntervalRequestEvidence, loadSnapshot, searchServices } from "../data/grail.ts";
+import { endpointMetricsQuery, endpointTraceQuery, entityLimit, metricsQuery, serviceHostsQuery, serviceSearchQuery } from "../data/queries.ts";
 import { analyzeEntities, compareMetric, failureRate } from "./deltas.ts";
-import { binMinutes, hour, includesStart, maxDuration, minute, presetComparison, windowError } from "./periods.ts";
+import { binMinutes, comparisonForElapsedRange, elapsedBinAt, hour, includesStart, maxDuration, minute, presetComparison, rangeFromBins, windowError } from "./periods.ts";
 import { changedServiceMetrics, distributedTraceUrl, requestEvidenceLimit, selectEvidenceEndpoints } from "./requestEvidence.ts";
 import { defaultComparisonCriteria, isComparisonCriteria, scoring } from "./scoringConfig.ts";
 import type { EntityPeriod, Observation, Problem } from "./types.ts";
@@ -49,13 +51,78 @@ test("deployment scope keeps selected services and the union of their measured h
   assert.equal(scopeRowsToServices(rows, new Set(), new Set()), rows);
 });
 
-test("deployment lookup is limited to selected service IDs and hosts with metrics", () => {
-  const query = serviceHostsQuery(["SERVICE-001", "SERVICE-002"], ["HOST-003"]);
+test("deployment topology starts from the selected services without filtering to overview host IDs", () => {
+  const query = serviceHostsQuery(["SERVICE-001", "SERVICE-002"]);
   assert.match(query, /source_type == "SERVICE" and target_type == "HOST"/);
   assert.match(query, /in\(toString\(source_id\), \{"SERVICE-001", "SERVICE-002"\}\)/);
-  assert.match(query, /traverse runs_on, \{PROCESS, CONTAINER\}/);
-  assert.match(query, /traverse runs_on, K8S_POD[^\n]*\n\s*\| traverse runs_on, K8S_NODE[^\n]*\n\s*\| traverse runs_on, HOST/);
-  assert.match(query, /in\(hostId, \{"HOST-003"\}\)\n\| dedup hostId$/);
+  assert.match(query, /traverse edgeTypes: \{runs_on\}, targetTypes: \{PROCESS, CONTAINER\}/);
+  assert.match(query, /targetTypes: \{K8S_POD\}[^\n]*\n[^\n]*targetTypes: \{K8S_NODE\}[^\n]*\n[^\n]*targetTypes: \{HOST\}/);
+  assert.doesNotMatch(query, /in\(hostId,/);
+  assert.match(query, /\| dedup hostId\n\| sort hostId asc$/);
+});
+
+test("service search escapes the entered text and scoped metrics filter typed IDs before aggregation", () => {
+  const term = 'service "west" | limit 1';
+  const searchQuery = serviceSearchQuery(term);
+  assert.ok(searchQuery.startsWith("smartscapeNodes SERVICE\n"));
+  assert.ok(searchQuery.includes(`contains(name, ${JSON.stringify(term)}, caseSensitive: false)`));
+  assert.ok(searchQuery.includes(`contains(id, ${JSON.stringify(term)}, caseSensitive: false)`));
+  const scoped = metricsQuery("Service", 60, ["SERVICE-001", "SERVICE-002"]);
+  assert.ok(scoped.includes('filter: {dt.smartscape.service == toSmartscapeId("SERVICE-001") or dt.smartscape.service == toSmartscapeId("SERVICE-002")}'));
+  assert.doesNotMatch(scoped, /\| limit /);
+  assert.match(metricsQuery("Host", 60, []), /filter: \{false\}/);
+  assert.ok(metricsQuery("Service", 60).includes(`| limit ${entityLimit + 1}`));
+  assert.ok(metricsQuery("Host", 60).includes(`| limit ${entityLimit + 1}`));
+});
+
+test("search and scoped snapshots find a service outside the overview and compare the union of its hosts", async t => {
+  const serviceId = "SERVICE-0000000000001234";
+  const beforeHost = "HOST-0000000000000001";
+  const afterHost = "HOST-0000000000000002";
+  const calls: Parameters<typeof queryExecutionClient.queryExecute>[0]["body"][] = [];
+  const interval = binMinutes(comparison)!;
+  t.mock.method(queryExecutionClient, "queryExecute", ({ body }: Parameters<typeof queryExecutionClient.queryExecute>[0]) => {
+    calls.push(body);
+    const start = Date.parse(body.defaultTimeframeStart!);
+    const metric = (id: string) => ({ id, firstBin: start, binMinutes: interval });
+    const records = body.query.startsWith("smartscapeNodes SERVICE") ? [{ id: serviceId, name: "rare-service" }]
+      : body.query.startsWith("smartscapeEdges runs_on") ? [{ hostId: start === comparison.baseline.start ? beforeHost : afterHost }]
+      : body.query.includes(`dt.smartscape.service == toSmartscapeId("${serviceId}")`) ? [metric(serviceId)]
+      : body.query.includes(`dt.smartscape.host == toSmartscapeId("${beforeHost}")`) ? [metric(beforeHost), metric(afterHost)] : [];
+    return Promise.resolve({ state: "SUCCEEDED", result: { records, metadata: {} } });
+  });
+
+  const signal = new AbortController().signal;
+  const matches = await searchServices("rare-service", comparison, signal);
+  assert.deepEqual(matches.rows, [{ id: serviceId, name: "rare-service" }]);
+  const snapshot = await loadSnapshot(comparison, signal, matches.rows.map(({ id }) => id));
+  assert.deepEqual(snapshot.topology?.rows, [beforeHost, afterHost]);
+  assert.deepEqual(snapshot.metrics.map(({ baseline, current }) => [baseline.rows.map(row => row.id), current.rows.map(row => row.id)]), [
+    [[serviceId], [serviceId]], [[beforeHost, afterHost], [beforeHost, afterHost]],
+  ]);
+  const hostCalls = calls.filter(({ query }) => query.includes("by: {dt.smartscape.host}"));
+  assert.deepEqual(hostCalls.map(call => call.defaultTimeframeStart), [comparison.baseline, comparison.current].map(window => new Date(window.start).toISOString()));
+  assert.ok(hostCalls.every(({ query }) => query.includes(beforeHost) && query.includes(afterHost)));
+  assert.ok(calls.filter(({ query }) => query.startsWith("timeseries")).every(({ query }) => !query.includes(`| limit ${entityLimit + 1}`)));
+});
+
+test("an incomplete topology with no host IDs never falls back to the overview host query", async t => {
+  const calls: string[] = [];
+  t.mock.method(queryExecutionClient, "queryExecute", ({ body }: Parameters<typeof queryExecutionClient.queryExecute>[0]) => {
+    calls.push(body.query);
+    const metadata = body.query.startsWith("smartscapeEdges") ? { grail: { notifications: [{ severity: "WARN" }] } } : {};
+    return Promise.resolve({ state: "SUCCEEDED", result: { records: [], metadata } });
+  });
+  const signal = new AbortController().signal;
+  const snapshot = await loadSnapshot(comparison, signal, ["SERVICE-0000000000001234"]);
+  assert.equal(snapshot.topology?.limited, true);
+  assert.ok(calls.every(query => !query.includes("by: {dt.smartscape.host}")));
+  assert.deepEqual(snapshot.metrics.find(result => result.type === "Host")?.current.rows, []);
+
+  await loadSnapshot(comparison, signal);
+  const overview = calls.filter(query => query.startsWith("timeseries") && query.includes(`| limit ${entityLimit + 1}`));
+  assert.equal(overview.length, 4);
+  assert.ok(overview.every(query => !query.includes("toSmartscapeId(")));
 });
 
 test("small changes keep their direction when two decimal places would round to zero", () => {
@@ -151,6 +218,68 @@ test("trace evidence has a per-period scan limit and uses the representative tra
   const link = new URL(distributedTraceUrl("https://example.invalid/", trace));
   assert.equal(link.pathname, "/ui/intent/dynatrace.distributedtracing/view-trace");
   assert.deepEqual(JSON.parse(decodeURIComponent(link.hash.slice(1))), { trace_id: traceId, span_id: trace.spanId, start_time: started });
+});
+
+test("graph selections include the final bin and align separated periods by elapsed time", () => {
+  const total = 120;
+  const interval = 5;
+  assert.equal(elapsedBinAt(-1, total, interval), 0);
+  assert.equal(elapsedBinAt(total, total, interval), 23);
+  assert.deepEqual(rangeFromBins(23, 23, interval), { startMinute: 115, endMinute: 120 });
+
+  const selection = rangeFromBins(elapsedBinAt(47, total, interval), elapsedBinAt(35, total, interval), interval);
+  assert.deepEqual(selection, { startMinute: 35, endMinute: 50 });
+  assert.deepEqual(comparisonForElapsedRange({
+    baseline: { start: 0, end: 2 * hour },
+    current: { start: 72 * hour, end: 74 * hour },
+  }, selection), {
+    baseline: { start: 35 * minute, end: 50 * minute },
+    current: { start: 72 * hour + 35 * minute, end: 72 * hour + 50 * minute },
+  });
+});
+
+test("interval evidence queries only the selected windows and searches traces only for the chosen endpoint", async t => {
+  const serviceId = "SERVICE-0000000000000010";
+  const windows = comparisonForElapsedRange(comparison, rangeFromBins(7, 8, 1));
+  const calls: Parameters<typeof queryExecutionClient.queryExecute>[0]["body"][] = [];
+  t.mock.method(queryExecutionClient, "queryExecute", ({ body }: Parameters<typeof queryExecutionClient.queryExecute>[0]) => {
+    calls.push(body);
+    const firstBin = Date.parse(body.defaultTimeframeStart!);
+    const endBin = Date.parse(body.defaultTimeframeEnd!);
+    const baseline = firstBin === windows.baseline.start;
+    const records = body.query.startsWith("timeseries") ? [
+      { name: "GET /orders", requests: baseline ? 75 : 90, failures: baseline ? 0 : 7, p95: baseline ? 50_000 : 125_000, firstBin, endBin },
+      ...(baseline ? [
+        { name: "GET /history", requests: 10, failures: 0, p95: null, firstBin, endBin },
+        { name: "GET /misaligned", requests: 5, failures: 0, p95: 50_000, firstBin, endBin: endBin + minute },
+      ] : []),
+    ] : [
+      { name: "GET /orders", traceId: "0d6bc1bd2f374279a64c963e518e873a", started: body.defaultTimeframeStart, durationNs: 125_000_000, failed: !baseline },
+    ];
+    return Promise.resolve({ state: "SUCCEEDED", result: { records, metadata: {} } });
+  });
+
+  const signal = new AbortController().signal;
+  const result = await loadIntervalRequestEvidence(serviceId, windows, 1, signal);
+  assert.deepEqual(calls.map(call => call.query), [endpointMetricsQuery(serviceId, 1), endpointMetricsQuery(serviceId, 1)]);
+  assert.match(calls[0].query, /interval: 1m/);
+  assert.ok(result.endpointWarning);
+  assert.deepEqual(result.endpoints.map(row => row.name), ["GET /orders", "GET /history"]);
+  assert.equal(result.endpoints[0].baseline?.failures, 0);
+  assert.equal(result.endpoints[0].current?.failures, 7);
+  assert.equal(result.endpoints[0].current?.p95, 125);
+  assert.equal(result.endpoints[1].current, null);
+
+  const traces = await loadEndpointTraces(serviceId, [result.endpoints[0]], windows, signal);
+  assert.equal(traces.baseline.rows[0].failed, false);
+  assert.equal(traces.current.rows[0].failed, true);
+  assert.deepEqual(calls.map(({ defaultTimeframeStart, defaultTimeframeEnd }) => [defaultTimeframeStart, defaultTimeframeEnd]),
+    [windows.baseline, windows.current, windows.baseline, windows.current].map(({ start, end }) => [new Date(start).toISOString(), new Date(end).toISOString()]));
+  for (const { query, defaultTimeframeStart, defaultTimeframeEnd } of calls.slice(2)) {
+    assert.match(query, /in\(endpoint\.name, \{"GET \/orders"\}\)/);
+    assert.ok(query.includes(`start_time >= toTimestamp("${defaultTimeframeStart}")`));
+    assert.ok(query.includes(`start_time < toTimestamp("${defaultTimeframeEnd}")`));
+  }
 });
 
 test("Grail decoding keeps missing request bins null and recognizes suppressed zero failures", () => {

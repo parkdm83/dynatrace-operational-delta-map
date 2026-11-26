@@ -20,7 +20,13 @@ export function decodeServiceHost(row: ResultRecord): string | null {
   return text(row.hostId);
 }
 
-export function decodeEndpoint(row: ResultRecord): EndpointReading | null {
+export function decodeService(row: ResultRecord) {
+  const id = text(row.id);
+  return id ? { id, name: text(row.name) ?? id } : null;
+}
+
+export function decodeEndpoint(row: ResultRecord, window?: Window): EndpointReading | null {
+  if (window && (number(row.firstBin) !== window.start || number(row.endBin) !== window.end)) return null;
   const name = text(row.name);
   const requests = number(row.requests);
   const failures = number(row.failures);

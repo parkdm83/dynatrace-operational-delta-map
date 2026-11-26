@@ -37,3 +37,24 @@ export function windowError({ baseline, current }: Comparison, now = Date.now())
 export function includesStart(window: Window, start: number) {
   return start >= window.start && start < window.end;
 }
+
+export interface ElapsedRange {
+  startMinute: number;
+  endMinute: number;
+}
+
+export function elapsedBinAt(elapsed: number, totalMinutes: number, interval: number) {
+  return Math.max(0, Math.min(Math.round(totalMinutes / interval) - 1, Math.floor(elapsed / interval)));
+}
+
+export function rangeFromBins(anchor: number, head: number, interval: number): ElapsedRange {
+  return { startMinute: Math.min(anchor, head) * interval, endMinute: (Math.max(anchor, head) + 1) * interval };
+}
+
+export function comparisonForElapsedRange(comparison: Comparison, range: ElapsedRange): Comparison {
+  const slice = (window: Window): Window => ({
+    start: window.start + Math.round(range.startMinute * minute),
+    end: window.start + Math.round(range.endMinute * minute),
+  });
+  return { baseline: slice(comparison.baseline), current: slice(comparison.current) };
+}

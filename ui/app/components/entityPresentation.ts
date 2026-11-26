@@ -9,7 +9,9 @@ export function scopeRowsToServices<T extends Pick<EntityDelta, "id" | "type">>(
   return rows.filter(row => (row.type === "Service" ? serviceIds : hostIds).has(row.id));
 }
 
-export function withShortServiceIds(rows: readonly EntityDelta[]): DisplayEntity[] {
+export function withShortServiceIds<T extends Pick<EntityDelta, "id" | "name" | "type">>(
+  rows: readonly T[],
+): (T & { shortId?: string })[] {
   const idsByName = new Map<string, Set<string>>();
   for (const { id, name, type } of rows) {
     if (type !== "Service") continue;

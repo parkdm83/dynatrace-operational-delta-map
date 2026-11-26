@@ -3,6 +3,7 @@ import { endpointCandidateLimit, traceScanLimitGB, type EvidenceEndpoint } from 
 import type { EntityType, Window } from "../analysis/types.ts";
 
 export const entityLimit = 500;
+export const serviceSearchLimit = 100;
 export const problemLimit = 500;
 export const problemRefreshInterval = 6 * hour;
 
@@ -27,53 +28,71 @@ const aggregatesByType = {
   ],
 };
 
-export function metricsQuery(type: EntityType, intervalMinutes: number) {
+export function metricsQuery(type: EntityType, intervalMinutes: number, ids?: readonly string[]) {
   const dimension = dimensions[type];
   const aggregates = aggregatesByType[type];
   const sortField = type === "Service" ? "requestsTotal" : "hostUtilization";
+  const filter = ids === undefined ? `isNotNull(${dimension})`
+    : ids.map(id => `${dimension} == toSmartscapeId(${JSON.stringify(id)})`).join(" or ") || "false";
   return [
-    `timeseries {${aggregates.join(", ")}}, by: {${dimension}}, filter: isNotNull(${dimension}), union: true, interval: ${intervalMinutes}m`,
+    `timeseries {${aggregates.join(", ")}}, by: {${dimension}}, filter: {${filter}}, union: true, interval: ${intervalMinutes}m`,
     `| fieldsAdd id = toString(${dimension})`,
-    ...(type === "Host" ? ["| fieldsAdd hostUtilization = if(coalesce(cpuAverageTotal, -1) >= coalesce(memoryAverageTotal, -1), cpuAverageTotal, else: memoryAverageTotal)"] : []),
-    `| sort ${sortField} desc, id asc`,
-    `| limit ${entityLimit + 1}`,
+    ...(ids === undefined ? [
+      ...(type === "Host" ? ["| fieldsAdd hostUtilization = if(coalesce(cpuAverageTotal, -1) >= coalesce(memoryAverageTotal, -1), cpuAverageTotal, else: memoryAverageTotal)"] : []),
+      `| sort ${sortField} desc, id asc`,
+      `| limit ${entityLimit + 1}`,
+    ] : []),
     `| fieldsAdd name = getNodeName(${dimension}), firstBin = toLong(getStart(timeframe)) / 1000000.0, binMinutes = toLong(interval) / 60000000000.0`,
     `| fields id, name, firstBin, binMinutes, ${aggregates.map(aggregate => aggregate.split(" = ")[0]).join(", ")}`,
   ].join("\n");
 }
 
-export function serviceHostsQuery(serviceIds: readonly string[], hostIds: readonly string[]) {
-  const services = serviceIds.map(id => JSON.stringify(id)).join(", ");
-  const hosts = hostIds.map(id => JSON.stringify(id)).join(", ");
-  const selectedServices = ["    smartscapeNodes SERVICE", `    | filter in(toString(id), {${services}})`];
+export function serviceSearchQuery(term: string) {
+  const search = JSON.stringify(term);
   return [
-    "smartscapeEdges runs_on",
-    `| filter source_type == "SERVICE" and target_type == "HOST" and in(toString(source_id), {${services}})`,
-    "| fields hostId = toString(target_id)",
-    "| append [",
-    ...selectedServices,
-    "    | traverse runs_on, {PROCESS, CONTAINER}, direction: forward",
-    "    | traverse runs_on, HOST, direction: forward",
-    "    | fields hostId = toString(id)",
-    "  ]",
-    "| append [",
-    ...selectedServices,
-    "    | traverse runs_on, K8S_POD, direction: forward",
-    "    | traverse runs_on, K8S_NODE, direction: forward",
-    "    | traverse runs_on, HOST, direction: forward",
-    "    | fields hostId = toString(id)",
-    "  ]",
-    `| filter in(hostId, {${hosts}})`,
-    "| dedup hostId",
+    "smartscapeNodes SERVICE",
+    "| fields id = toString(id), name",
+    `| filter contains(name, ${search}, caseSensitive: false) or contains(id, ${search}, caseSensitive: false)`,
+    `| fieldsAdd exactId = id == ${JSON.stringify(term.toUpperCase())}`,
+    "| sort exactId desc, name asc, id asc",
+    `| limit ${serviceSearchLimit + 1}`,
+    "| fields id, name",
   ].join("\n");
 }
 
-export function endpointMetricsQuery(serviceId: string) {
+export function serviceHostsQuery(serviceIds: readonly string[]) {
+  const services = serviceIds.map(id => JSON.stringify(id)).join(", ");
+  const selectedServices = ["    smartscapeNodes SERVICE", `    | filter ${services ? `in(toString(id), {${services}})` : "false"}`];
+  return [
+    "smartscapeEdges runs_on",
+    `| filter source_type == "SERVICE" and target_type == "HOST" and ${services ? `in(toString(source_id), {${services}})` : "false"}`,
+    "| fields hostId = toString(target_id)",
+    "| append [",
+    ...selectedServices,
+    "    | traverse edgeTypes: {runs_on}, targetTypes: {PROCESS, CONTAINER}, direction: forward",
+    "    | traverse edgeTypes: {runs_on}, targetTypes: {HOST}, direction: forward",
+    "    | fields hostId = toString(id)",
+    "  ]",
+    "| append [",
+    ...selectedServices,
+    "    | traverse edgeTypes: {runs_on}, targetTypes: {K8S_POD}, direction: forward",
+    "    | traverse edgeTypes: {runs_on}, targetTypes: {K8S_NODE}, direction: forward",
+    "    | traverse edgeTypes: {runs_on}, targetTypes: {HOST}, direction: forward",
+    "    | fields hostId = toString(id)",
+    "  ]",
+    "| dedup hostId",
+    "| sort hostId asc",
+  ].join("\n");
+}
+
+export function endpointMetricsQuery(serviceId: string, intervalMinutes?: number) {
+  const interval = intervalMinutes == null ? "" : `, interval: ${intervalMinutes}m`;
+  const bounds = intervalMinutes == null ? "" : ", firstBin = unixMillisFromTimestamp(getStart(timeframe)), endBin = unixMillisFromTimestamp(getEnd(timeframe))";
   return [
     "timeseries {p95 = percentile(dt.service.request.response_time, 95, scalar: true), requests = sum(dt.service.request.count, scalar: true), failures = sum(dt.service.request.failure_count, scalar: true)},",
-    `by: {endpoint.name}, filter: dt.smartscape.service == toSmartscapeId(${JSON.stringify(serviceId)}) and isNotNull(endpoint.name), union: true`,
+    `by: {endpoint.name}, filter: dt.smartscape.service == toSmartscapeId(${JSON.stringify(serviceId)}) and isNotNull(endpoint.name), union: true${interval}`,
     "| filter requests > 0",
-    "| fields name = endpoint.name, requests, failures = coalesce(failures, 0), p95",
+    `| fields name = endpoint.name, requests, failures = coalesce(failures, 0), p95${bounds}`,
     "| sort requests desc, name asc",
     `| limit ${endpointCandidateLimit + 1}`,
   ].join("\n");

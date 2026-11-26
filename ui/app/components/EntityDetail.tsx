@@ -5,14 +5,14 @@ import { Surface, TitleBar } from "@dynatrace/strato-components/layouts";
 import { SimpleTable, type SimpleTableColumnDef } from "@dynatrace/strato-components/tables";
 import { Heading } from "@dynatrace/strato-components/typography";
 import { ChevronRightIcon, HostsIcon, ServicesIcon, XmarkIcon } from "@dynatrace/strato-icons";
-import { minute } from "../analysis/periods.ts";
+import { binMinutes, comparisonForElapsedRange, minute, type ElapsedRange } from "../analysis/periods.ts";
 import { changedServiceMetrics } from "../analysis/requestEvidence";
 import type { Comparison, MetricDelta } from "../analysis/types.ts";
 import type { DisplayEntity } from "./entityPresentation";
 import type { Formatters } from "./format";
 import { directionLabels, entityTypeLabels, metricLabels, periodLabels } from "./labels";
-import { PeriodComparisonChart } from "./PeriodComparisonChart";
-import { RequestEvidence } from "./RequestEvidence";
+import { PeriodComparisonChart, type ChartSelection } from "./PeriodComparisonChart";
+import { IntervalRequestEvidence, RequestEvidence } from "./RequestEvidence";
 
 type RequestCountRow = { metric: string; baseline: string; current: string; change: string };
 
@@ -33,8 +33,8 @@ function MetricValues({ delta, format }: { delta: MetricDelta; format: Formatter
   );
 }
 
-function ServiceRequestCounts({ metrics, totalMinutes, format }: {
-  metrics: MetricDelta[]; totalMinutes: number; format: Formatters;
+function ServiceRequestCounts({ metrics, totalMinutes, format, selection }: {
+  metrics: MetricDelta[]; totalMinutes: number; format: Formatters; selection?: ChartSelection;
 }) {
   const [showChart, setShowChart] = useState(false);
   const [metric, setMetric] = useState<string>("requests");
@@ -60,7 +60,7 @@ function ServiceRequestCounts({ metrics, totalMinutes, format }: {
                   {metrics.map(item => <Select.Option key={item.metric} value={item.metric}>{metricLabels[item.metric]}</Select.Option>)}
                 </Select.Content>
               </Select>
-              <PeriodComparisonChart key={delta.metric} delta={delta} totalMinutes={totalMinutes} format={format} />
+              <PeriodComparisonChart key={delta.metric} delta={delta} totalMinutes={totalMinutes} format={format} selection={selection} />
             </div>
           )}
         </details>
@@ -74,12 +74,21 @@ export function EntityDetail({ entity, comparison, format, close, demo }: {
 }) {
   const detailRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => { detailRef.current?.focus({ preventScroll: true }); }, []);
+  const [range, setRange] = useState<ElapsedRange | null>(null);
   const totalMinutes = (comparison.current.end - comparison.current.start) / minute;
   const isService = entity.type === "Service";
   const comparisonMetrics = isService
     ? entity.metrics.filter(({ metric }) => metric === "latency" || metric === "failureRate")
     : entity.metrics;
   const countMetrics = entity.metrics.filter(({ metric }) => metric === "requests" || metric === "failures");
+  const observedBin = comparisonMetrics.flatMap(delta => [delta.current?.points[0], delta.baseline?.points[0]]).find(point => point != null);
+  const interval = demo && observedBin ? observedBin.elapsedEndMinutes - observedBin.elapsedMinutes : binMinutes(comparison);
+  const selection: ChartSelection | undefined = isService && interval ? {
+    interval,
+    range,
+    onSelect: next => setRange(previous => previous?.startMinute === next.startMinute && previous.endMinute === next.endMinute ? previous : next),
+  } : undefined;
+  const selectedComparison = useMemo(() => range ? comparisonForElapsedRange(comparison, range) : null, [comparison, range]);
   const title = entity.shortId ? `${entity.name} · ${entity.shortId}` : entity.name;
   const EntityIcon = isService ? ServicesIcon : HostsIcon;
 
@@ -105,17 +114,39 @@ export function EntityDetail({ entity, comparison, format, close, demo }: {
         {isService && changedServiceMetrics(comparisonMetrics).length > 0 && (
           <RequestEvidence serviceId={entity.id} metrics={entity.metrics} comparison={comparison} format={format} demo={demo} />
         )}
+        {selection && (
+          <p className="muted chart-selection-help">
+            그래프에서 드래그해 구간을 고르세요. 한 번 누르면 한 구간을 선택합니다. 키보드로는 좌우 방향키로 이동하고 Enter로 시작과 끝을 고릅니다.
+          </p>
+        )}
         <div className="detail-comparison-charts">
           {comparisonMetrics.map(delta => (
             <Surface as="section" key={delta.metric} padding={12} className="detail-chart-card">
               <Heading level={5} as="h3">{metricLabels[delta.metric]} 비교</Heading>
               <MetricValues delta={delta} format={format} />
-              <PeriodComparisonChart delta={delta} totalMinutes={totalMinutes} format={format} />
+              <PeriodComparisonChart delta={delta} totalMinutes={totalMinutes} format={format} selection={selection} />
             </Surface>
           ))}
         </div>
         {isService && countMetrics.length > 0 && (
-          <ServiceRequestCounts metrics={countMetrics} totalMinutes={totalMinutes} format={format} />
+          <ServiceRequestCounts metrics={countMetrics} totalMinutes={totalMinutes} format={format} selection={selection} />
+        )}
+        {isService && range && selectedComparison && interval && (
+          <section className="request-evidence interval-evidence" aria-label="선택 구간의 엔드포인트 비교">
+            <div className="section-bar">
+              <Heading level={5} as="h3">선택 구간의 엔드포인트 비교</Heading>
+              <Button onClick={() => setRange(null)}>구간 선택 해제</Button>
+            </div>
+            <dl className="detail-periods">
+              <div><dt>경과 시간</dt><dd>{format.number(range.startMinute)}–{format.number(range.endMinute)}분</dd></div>
+              <div><dt>{periodLabels.baseline}</dt><dd>{format.range(selectedComparison.baseline)}</dd></div>
+              <div><dt>{periodLabels.current}</dt><dd>{format.range(selectedComparison.current)}</dd></div>
+            </dl>
+            {demo ? <p>실데이터 보기에서 엔드포인트를 비교하고 트레이스를 열 수 있습니다.</p> : (
+              <IntervalRequestEvidence key={`${selectedComparison.baseline.start}:${selectedComparison.current.start}:${selectedComparison.current.end}`}
+                serviceId={entity.id} comparison={selectedComparison} interval={interval} format={format} />
+            )}
+          </section>
         )}
       </section>
       <Button className="entity-detail-close-rail" width="full" aria-label="상세 접기" title="상세 접기" onClick={close}>

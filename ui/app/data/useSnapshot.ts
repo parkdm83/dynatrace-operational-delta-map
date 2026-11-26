@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Comparison } from "../analysis/types.ts";
-import { demoServiceHosts, demoSnapshot } from "./demo";
-import { loadServiceHosts, loadSnapshot, type Snapshot } from "./grail";
+import { demoSnapshot } from "./demo";
+import { loadSnapshot, searchServices, type Snapshot } from "./grail";
 
 interface Result {
   key: string;
@@ -9,65 +9,56 @@ interface Result {
   error?: string;
 }
 
-export function useSnapshot(comparison: Comparison, demo: boolean, refresh: number) {
-  const key = JSON.stringify([comparison, refresh]);
-  const [result, setResult] = useState<Result>();
-  const ready = useRef<Result>();
+export function useSnapshot(comparison: Comparison, demo: boolean, refresh: number, serviceIds: readonly string[]) {
+  const overviewKey = JSON.stringify([comparison, refresh]);
+  const slot = serviceIds.length ? "scope" : "overview";
+  const key = slot === "scope" ? JSON.stringify([overviewKey, serviceIds]) : overviewKey;
+  const [results, setResults] = useState<Partial<Record<"overview" | "scope", Result>>>({});
+  const cached = results[slot];
   const demoData = useMemo(() => demo ? demoSnapshot(comparison, refresh) : null, [comparison, demo, refresh]);
 
   useEffect(() => {
-    if (demo) return;
-    const cached = ready.current;
-    if (cached?.key === key && cached.snapshot) {
-      setResult(cached);
-      return;
-    }
+    if (demo || cached?.key === key) return;
     const controller = new AbortController();
-    void loadSnapshot(comparison, controller.signal).then(snapshot => {
+    void loadSnapshot(comparison, controller.signal, serviceIds).then(snapshot => {
       if (controller.signal.aborted) return;
-      const next = { key, snapshot };
-      ready.current = next;
-      setResult(next);
+      setResults(previous => ({ ...previous, [slot]: { key, snapshot } }));
     }).catch(() => {
       if (controller.signal.aborted) return;
-      setResult({ key, error: "비교 데이터를 불러오지 못했습니다. 새로고침 후 다시 시도하세요." });
+      setResults(previous => ({ ...previous, [slot]: { key, error: "비교 데이터를 불러오지 못했습니다. 새로고침 후 다시 시도하세요." } }));
     });
     return () => controller.abort();
-  }, [comparison, demo, key]);
+  }, [cached, comparison, demo, key, serviceIds, slot]);
 
-  if (demoData) return { snapshot: demoData, loading: false };
-  const latest = result?.key === key ? result : null;
-  return { snapshot: latest?.snapshot, error: latest?.error, loading: latest == null };
+  if (demoData) return { snapshot: demoData, overview: demoData, loading: false };
+  const latest = cached?.key === key ? cached : null;
+  const overview = results.overview?.key === overviewKey ? results.overview.snapshot : undefined;
+  return { snapshot: latest?.snapshot, error: latest?.error, overview, loading: latest == null };
 }
 
-export function useServiceHosts(serviceIds: readonly string[], comparison: Comparison, snapshot: Snapshot | undefined, demo: boolean) {
-  const request = useMemo(() => {
-    if (demo || !snapshot || serviceIds.length === 0) return null;
-    const hosts = snapshot.metrics.find(source => source.type === "Host");
-    const hostIds = [...new Set([...(hosts?.baseline.rows ?? []), ...(hosts?.current.rows ?? [])].map(host => host.id))];
-    return hostIds.length > 0 ? { comparison, serviceIds, hostIds } : null;
-  }, [comparison, demo, serviceIds, snapshot]);
+export function useServiceSearch(comparison: Comparison, term: string, demo: boolean) {
+  const request = useMemo(() => !demo && term ? { comparison, term } : null, [comparison, demo, term]);
   const [result, setResult] = useState<{
     request: NonNullable<typeof request>;
-    data: Awaited<ReturnType<typeof loadServiceHosts>>;
+    data: Awaited<ReturnType<typeof searchServices>>;
   }>();
 
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
-    void loadServiceHosts(request.serviceIds, request.hostIds, request.comparison, controller.signal).then(data => {
-      if (!controller.signal.aborted) setResult({ request, data });
-    }).catch(() => {
-      if (!controller.signal.aborted) setResult({ request, data: { ids: new Set(), incomplete: true } });
-    });
-    return () => controller.abort();
+    const timer = window.setTimeout(() => {
+      void searchServices(request.term, request.comparison, controller.signal).then(data => {
+        if (!controller.signal.aborted) setResult({ request, data });
+      }).catch(() => {
+        if (!controller.signal.aborted) setResult({ request, data: { rows: [], limited: true, error: "서비스 검색에 실패했습니다." } });
+      });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [request]);
 
   const data = result?.request === request ? result.data : undefined;
-  const ids = useMemo(() => demo ? demoServiceHosts(serviceIds) : data?.ids ?? new Set<string>(), [data, demo, serviceIds]);
-  return {
-    ids,
-    loading: request != null && data == null,
-    incomplete: data?.incomplete === true,
-  };
+  return { data, loading: request != null && data == null };
 }

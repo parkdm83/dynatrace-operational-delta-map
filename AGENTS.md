@@ -200,7 +200,9 @@ Run `npm run lint` locally before pushing to catch violations early.
 ## Operational Delta Map checks
 
 - Run `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build` from the repository root. Use Node.js 24.
+- GitHub Actions runs the same checks on pull requests and pushes to main without tenant credentials.
 - Keep DQL and Grail result decoding under `ui/app/data`. Reuse the same analysis and decoding for demo and real data. Real Data Mode stays the default.
+- Keep the 500-entity-per-type, per-period cap for the overview. Search Smartscape independently and query selected services and their linked hosts by ID before aggregating metrics.
 - Preserve exact equal-duration comparison windows and telemetry gaps. Account for Grail time-bin alignment when changing timeframes or intervals.
 - Treat query errors and truncated results as incomplete. Preserve the distinction between missing values and documented zero-failure bins with observed requests.
 - Keep scoring thresholds in `ui/app/analysis/scoringConfig.ts`. Run the analysis tests when changing data interpretation, scoring, or limits.
