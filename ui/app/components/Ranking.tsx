@@ -17,7 +17,7 @@ const typeOptions = { all: "전체 유형", ...entityTypeLabels };
 const directionOptions = { all: "전체 상태", significant: "주요 변화", "high-usage": "높은 사용률", ...directionLabels };
 const priorityOptions = { all: "전체 우선순위", ...priorityLabels };
 const rankingTitle = "대상별 변화와 우선순위";
-const problemColumnLabel = "비교 기간 Davis 문제";
+const problemColumnLabel = "비교 기간 Problem";
 
 export function RankingFilters({ filters, onChange }: {
   filters: Filters; onChange: (filters: Filters) => void;

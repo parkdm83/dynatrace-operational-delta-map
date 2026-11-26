@@ -91,7 +91,7 @@ export function RankingPopup({ kind, row, comparison, format, criteria, close, d
   kind: "score" | "problems"; row: DisplayEntity; comparison: Window; format: Formatters; close: () => void; demo: boolean;
   criteria: ComparisonCriteria;
 }) {
-  const title = kind === "score" ? "우선순위 점수 근거" : "비교 기간 Davis 문제";
+  const title = kind === "score" ? "우선순위 점수 근거" : "비교 기간 Problem";
   return (
     <Modal show onDismiss={close} title={title}
       footer={<Button onClick={close}>닫기</Button>}>

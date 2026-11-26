@@ -133,7 +133,7 @@ export function Home() {
   const overview = (
     <div className="delta-workspace" ref={overviewRef}>
       <header className="comparison-intro">
-        <Heading>서비스·호스트 변화 비교</Heading>
+        <Heading>Operational Data Map</Heading>
         <p className="muted">배포 전후나 장애 전후의 두 기간을 비교해, 먼저 조사할 대상을 찾습니다.</p>
       </header>
       <PeriodControls comparison={comparison} preset={preset} format={format} onPreset={changePreset}
