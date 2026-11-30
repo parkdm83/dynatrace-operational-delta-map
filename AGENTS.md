@@ -218,7 +218,7 @@ Run `npm run lint` locally before pushing to catch violations early.
 
 ## Deployment and verification
 
-- The test environment is `https://example.invalid`. App ID `my.operational.delta.map` was deployed there at version `0.1.3` on 2026-11-30. The app opens at `https://example.invalid/ui/apps/my.operational.delta.map`.
+- App ID `my.operational.delta.map` was deployed to the test environment at version `0.1.3` on 2026-11-30. Pass the authorized environment URL at runtime. In AppShell, the app route is `/ui/apps/my.operational.delta.map`.
 - Before deploying or publishing, get explicit authorization for the target and action. Get explicit approval before directly controlling a browser or desktop and before using an existing login or SSO session. Use `--no-open` for Toolkit commands and open authentication only within the approved scope.
 - AppShell verification on 2026-11-30 confirmed the `Operational Data Map` heading and the `비교 기간 Problem` ranking column and dialog on version `0.1.2`. The earlier AppShell check verified drag selection, aligned windows, endpoint values, and both representative trace links. Recommendation selection and bonus calculations have local analysis test coverage. The next AppShell smoke check should exercise both recommendation buttons and inspect the new point breakdown on a degraded service.
 - PDF generation and rendering were verified locally with multiple demo services. AppShell verification should select services, download the PDF, and confirm the displayed periods, values, and charts in the downloaded file.

@@ -5,8 +5,7 @@
       "name": "Debug Frontend (UI & Widgets)",
       "request": "launch",
       "type": "chrome",
-      // Needs to be updated when environmentUrl is changed in app.config.ts
-      "url": "https://example.invalid/ui/apps/local-dev-server/?locationAppIds=http%3A%2F%2Flocalhost%3A3000%2Fui%2Clocal-dev-server",
+      "url": "${env:DYNATRACE_ENVIRONMENT_URL}/ui/apps/local-dev-server/?locationAppIds=http%3A%2F%2Flocalhost%3A3000%2Fui%2Clocal-dev-server",
       "pathMapping": {
         "/": "${workspaceFolder}",
         "localhost:3000/": "${workspaceFolder}",
@@ -21,7 +20,7 @@
       "name": "Debug Backend (Functions & Actions)",
       "request": "launch",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run-script", "start"],
+      "runtimeArgs": ["run-script", "start", "--", "--environment-url", "${env:DYNATRACE_ENVIRONMENT_URL}"],
       "type": "node",
       "resolveSourceMapLocations": ["**/*.js", "**/*.ts"],
       "runtimeSourcemapPausePatterns": ["**/api/**/*", "**/actions/**/*"]

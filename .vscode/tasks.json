@@ -8,7 +8,7 @@
       "windows": {
         "command": "npm.cmd"
       },
-      "args": ["run-script", "start", "--", "--no-open"],
+      "args": ["run-script", "start", "--", "--no-open", "--environment-url", "${env:DYNATRACE_ENVIRONMENT_URL}"],
       "isBackground": true,
       "problemMatcher": {
         "pattern": {

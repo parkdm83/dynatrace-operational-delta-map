@@ -2,8 +2,6 @@
 
 Operational Data Map은 배포나 장애 전후의 두 기간을 비교해 **먼저 조사할 서비스와 호스트를 찾는 Dynatrace 앱**입니다. 여러 서비스가 동시에 변했을 때 운영팀과 SRE가 어디부터 살펴볼지 정하는 데 사용합니다.
 
-[Dynatrace에서 앱 열기](https://example.invalid/ui/apps/my.operational.delta.map)
-
 ## 주요 기능
 
 - **배포 전후 비교**에서 서비스의 p95 응답 시간, 실패율, 요청 수와 연결 호스트의 CPU·메모리 사용률을 확인합니다.
@@ -32,6 +30,8 @@ npm run build
 ```powershell
 npm run start -- --environment-url "$tenantUrl" --no-open
 ```
+
+VS Code에서 디버깅하려면 `DYNATRACE_ENVIRONMENT_URL` 환경 변수에 대상 환경의 기본 URL을 설정한 뒤 VS Code를 시작합니다.
 
 대상 환경과 앱 설치 권한을 확인한 뒤 아래 명령으로 배포합니다. `app.config.json`의 기본 URL은 Toolkit 스키마를 충족하기 위한 자리표시자입니다. 환경은 명령행에서 선택합니다.
 
