@@ -1,6 +1,7 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { comparisonLine } from "../analysis/comparisonSeries";
 import { elapsedBinAt, rangeFromBins, type ElapsedRange } from "../analysis/periods";
-import type { MetricDelta, Point } from "../analysis/types";
+import type { MetricDelta } from "../analysis/types";
 import type { Formatters } from "./format";
 import { metricLabels, periodLabels } from "./labels";
 
@@ -14,22 +15,6 @@ export interface ChartSelection {
   interval: number;
   range: ElapsedRange | null;
   onSelect: (range: ElapsedRange) => void;
-}
-
-function makeLine(points: Point[], x: (minute: number) => number, y: (value: number) => number) {
-  const segments: string[] = [];
-  const isolated: { x: number; y: number }[] = [];
-  points.forEach((point, index) => {
-    if (point.value == null) return;
-    const before = points[index - 1];
-    const after = points[index + 1];
-    const connectsBefore = before?.value != null && before.elapsedEndMinutes === point.elapsedMinutes;
-    const connectsAfter = after?.value != null && point.elapsedEndMinutes === after.elapsedMinutes;
-    const position = { x: x(point.elapsedMinutes), y: y(point.value) };
-    segments.push(`${connectsBefore ? "L" : "M"}${position.x.toFixed(2)} ${position.y.toFixed(2)}`);
-    if (!connectsBefore && !connectsAfter) isolated.push(position);
-  });
-  return { path: segments.join(" "), isolated };
 }
 
 export function PeriodComparisonChart({ delta, totalMinutes, format, selection }: {
@@ -72,7 +57,7 @@ export function PeriodComparisonChart({ delta, totalMinutes, format, selection }
     return {
       ticks: Array.from({ length: levels + 1 }, (_, index) => index * step), y, times,
       hasData: values.length > 0,
-      baseline: makeLine(baselinePoints, toX, y), current: makeLine(currentPoints, toX, y),
+      baseline: comparisonLine(baselinePoints, toX, y), current: comparisonLine(currentPoints, toX, y),
       baselineValues: new Map(baselinePoints.map(point => [point.elapsedMinutes, point.value])),
       currentValues: new Map(currentPoints.map(point => [point.elapsedMinutes, point.value])),
     };

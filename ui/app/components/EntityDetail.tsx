@@ -166,7 +166,7 @@ export function EntityDetail({ entity, comparison, format, close, demo, latencyT
             </dl>
             {demo ? <p>실데이터 보기에서 엔드포인트를 비교하고 트레이스를 열 수 있습니다.</p> : (
               <IntervalRequestEvidence key={`${selectedComparison.baseline.start}:${selectedComparison.current.start}:${selectedComparison.current.end}`}
-                serviceId={entity.id} comparison={selectedComparison} interval={interval} format={format} initialSortMetric={selected?.metric} />
+                serviceId={entity.id} comparison={selectedComparison} interval={interval} format={format} investigationMetric={selected?.metric} />
             )}
           </section>
         )}

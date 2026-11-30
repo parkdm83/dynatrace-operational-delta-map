@@ -21,6 +21,7 @@ import { ServiceScope, type ServiceOption } from "../components/ServiceScope";
 import { demoServiceHosts } from "../data/demo";
 import { entityLimit, problemLimit } from "../data/queries";
 import { useSnapshot } from "../data/useSnapshot";
+import { buildComparisonReport } from "../report/comparisonReport";
 import "../operational-delta-map.css";
 
 const summaryFilters = [
@@ -50,6 +51,7 @@ export function Home() {
   const [criteria, setCriteria] = useState(readStoredCriteria);
   const [showCriteria, setShowCriteria] = useState(false);
   const [criteriaStored, setCriteriaStored] = useState(true);
+  const [reportStatus, setReportStatus] = useState<"idle" | "loading" | "error">("idle");
   const [resultView, setResultView] = useState("heatmap");
   const [selected, setSelected] = useState<string | null>(null);
   const overviewRef = useRef<HTMLDivElement>(null);
@@ -129,6 +131,25 @@ export function Home() {
     if (slice.error) return "조회 불가";
     return format.integer(slice.rows.length) + (slice.limited ? "+" : "");
   };
+  const downloadReport = async () => {
+    if (!snapshot || selectedServices.length === 0 || reportStatus === "loading") return;
+    setReportStatus("loading");
+    try {
+      const report = buildComparisonReport({
+        selection: selectedServices,
+        rows: scopedRows,
+        comparison,
+        format,
+        demo,
+        incomplete: snapshot.metrics.some(source => source.type === "Service" && (source.baseline.limited || source.current.limited)),
+      });
+      const { downloadComparisonReport } = await import("../report/downloadComparisonReport");
+      await downloadComparisonReport(report);
+      setReportStatus("idle");
+    } catch {
+      setReportStatus("error");
+    }
+  };
 
   const overview = (
     <div className="delta-workspace" ref={overviewRef}>
@@ -143,6 +164,9 @@ export function Home() {
             <span className={demo ? "mode mode-demo" : "mode"} key={String(demo)}><i className="dot" aria-hidden="true" />{demo ? "예시 데이터" : "실데이터"}</span>
             <Button onClick={() => { setSelected(null); setSelectedServices([]); setDemo(value => !value); }}>{demo ? "실데이터 보기" : "예시 보기"}</Button>
             <Button aria-haspopup="dialog" onClick={() => setShowCriteria(true)}>기준 설정</Button>
+            <Button disabled={!snapshot || selectedServices.length === 0} loading={reportStatus === "loading"}
+              title={selectedServices.length === 0 ? "배포 대상 서비스를 선택하세요." : undefined}
+              onClick={() => { void downloadReport(); }}>PDF 다운로드</Button>
             <Button variant="emphasized" onClick={refreshData} disabled={loading}>새로고침</Button>
           </div>
         )} />
@@ -154,6 +178,7 @@ export function Home() {
       {!criteriaStored && <p role="status">기준은 현재 화면에 적용됐습니다. 브라우저에 저장하지 못했습니다.</p>}
       {loading && <Surface className="data-state loading-state" padding={24}><ProgressCircle aria-label="비교 데이터 조회 중" /><p role="status">Grail 지표와 Davis 문제를 조회하는 중입니다…</p></Surface>}
       {error && <Surface className="data-state" padding={24}><p role="alert" className="text-error">{error}</p></Surface>}
+      {reportStatus === "error" && <p role="alert" className="text-error">PDF를 만들지 못했습니다. 다시 시도하세요.</p>}
 
       {snapshot && (
         <>

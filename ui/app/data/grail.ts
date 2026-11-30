@@ -4,6 +4,7 @@ import {
   queryExecutionClient,
   type QueryResult,
 } from "@dynatrace-sdk/client-query";
+import type { InvestigationMetric } from "../analysis/investigationRanges.ts";
 import { binMinutes, includesStart } from "../analysis/periods.ts";
 import { compareEndpointWindows, endpointCandidateLimit, selectEvidenceEndpoints, type EvidenceEndpoint, type TraceExample } from "../analysis/requestEvidence.ts";
 import type { Comparison, EntityPeriod, EntityType, MetricDelta, Problem, Window } from "../analysis/types.ts";
@@ -126,9 +127,14 @@ export async function loadIntervalRequestEvidence(serviceId: string, comparison:
   return { endpoints: compareEndpointWindows(baseline.rows, current.rows), endpointWarning };
 }
 
-export async function loadEndpointTraces(serviceId: string, endpoints: EvidenceEndpoint[], comparison: Comparison, signal: AbortSignal): Promise<EndpointTraces> {
+export async function loadEndpointTraces(
+  serviceId: string, endpoints: EvidenceEndpoint[], comparison: Comparison, signal: AbortSignal,
+  investigationMetric?: InvestigationMetric,
+): Promise<EndpointTraces> {
+  const focus = investigationMetric === "failures" ? "failureRate" : investigationMetric;
+  const targets = focus ? endpoints.map((endpoint): EvidenceEndpoint => ({ ...endpoint, focus })) : endpoints;
   const traceRead = (period: "baseline" | "current") => {
-    const candidates = endpoints.filter(endpoint => endpoint[period] != null);
+    const candidates = targets.filter(endpoint => endpoint[period] != null);
     const window = comparison[period];
     if (candidates.length === 0) return Promise.resolve<DataSlice<TraceExample>>({ rows: [], limited: false });
     return read(endpointTraceQuery(serviceId, candidates, period, window), window, candidates.length,

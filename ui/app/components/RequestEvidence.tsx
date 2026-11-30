@@ -148,8 +148,8 @@ export function RequestEvidence({ serviceId, metrics, comparison, format, demo }
   );
 }
 
-function IntervalTraceCell({ row, serviceId, comparison, format }: {
-  row: EvidenceEndpoint; serviceId: string; comparison: Comparison; format: Formatters;
+function IntervalTraceCell({ row, serviceId, comparison, format, investigationMetric }: {
+  row: EvidenceEndpoint; serviceId: string; comparison: Comparison; format: Formatters; investigationMetric?: InvestigationMetric;
 }) {
   const pending = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(false);
@@ -167,7 +167,7 @@ function IntervalTraceCell({ row, serviceId, comparison, format }: {
     setLoading(true);
     setError(false);
     try {
-      const traces = await loadEndpointTraces(serviceId, [row], comparison, controller.signal);
+      const traces = await loadEndpointTraces(serviceId, [row], comparison, controller.signal, investigationMetric);
       if (!controller.signal.aborted) setResult(traces);
     } catch {
       if (!controller.signal.aborted) setError(true);
@@ -203,8 +203,8 @@ function IntervalTraceCell({ row, serviceId, comparison, format }: {
   );
 }
 
-export function IntervalRequestEvidence({ serviceId, comparison, interval, format, initialSortMetric }: {
-  serviceId: string; comparison: Comparison; interval: number; format: Formatters; initialSortMetric?: InvestigationMetric;
+export function IntervalRequestEvidence({ serviceId, comparison, interval, format, investigationMetric }: {
+  serviceId: string; comparison: Comparison; interval: number; format: Formatters; investigationMetric?: InvestigationMetric;
 }) {
   const [result, setResult] = useState<EndpointComparisonResult | null>(null);
   const [error, setError] = useState(false);
@@ -234,9 +234,10 @@ export function IntervalRequestEvidence({ serviceId, comparison, interval, forma
     } satisfies DataTableColumnDef<EvidenceEndpoint>)),
     {
       id: "traces", header: "대표 트레이스", accessor: "name", width: 150, disableSorting: true,
-      cell: ({ rowData }) => <IntervalTraceCell row={rowData} serviceId={serviceId} comparison={comparison} format={format} />,
+      cell: ({ rowData }) => <IntervalTraceCell row={rowData} serviceId={serviceId} comparison={comparison} format={format}
+        investigationMetric={investigationMetric} />,
     },
-  ], [serviceId, comparison, format]);
+  ], [serviceId, comparison, format, investigationMetric]);
 
   if (error) return <p role="alert">구간의 엔드포인트 지표를 불러오지 못했습니다.</p>;
   if (!result) return <p role="status">선택한 구간의 엔드포인트 지표를 조회하는 중입니다…</p>;
@@ -247,8 +248,8 @@ export function IntervalRequestEvidence({ serviceId, comparison, interval, forma
         <>
           <p className="muted">표의 수치는 기준 기간 → 비교 기간 순서입니다. 지표 열은 변화량으로 정렬할 수 있습니다. —는 확인된 값이 없다는 뜻입니다.</p>
           <div className="table-scroll">
-            <DataTable key={initialSortMetric ?? "manual"} data={result.endpoints} columns={columns} rowId={row => row.name}
-              sortable defaultSortBy={initialSortMetric ? [{ id: initialSortMetric, desc: true }] : undefined}
+            <DataTable key={investigationMetric ?? "manual"} data={result.endpoints} columns={columns} rowId={row => row.name}
+              sortable defaultSortBy={investigationMetric ? [{ id: investigationMetric, desc: true }] : undefined}
               lineWrap fullWidth aria-label="선택 구간의 엔드포인트 비교">
               {result.endpoints.length > 10 && <DataTable.Pagination defaultPageSize={10} />}
             </DataTable>

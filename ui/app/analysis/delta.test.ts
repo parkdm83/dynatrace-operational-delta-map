@@ -10,7 +10,7 @@ import { endpointMetricsQuery, endpointTraceQuery, entityLimit, metricsQuery, se
 import { analyzeEntities, compareMetric, failureRate } from "./deltas.ts";
 import { suggestInvestigationRange, type InvestigationMetric } from "./investigationRanges.ts";
 import { binMinutes, comparisonForElapsedRange, elapsedBinAt, hour, includesStart, maxDuration, minute, presetComparison, rangeFromBins, windowError } from "./periods.ts";
-import { changedServiceMetrics, distributedTraceUrl, requestEvidenceLimit, selectEvidenceEndpoints } from "./requestEvidence.ts";
+import { changedServiceMetrics, compareEndpointWindows, distributedTraceUrl, requestEvidenceLimit, selectEvidenceEndpoints } from "./requestEvidence.ts";
 import { defaultComparisonCriteria, isComparisonCriteria, scoring } from "./scoringConfig.ts";
 import type { EntityPeriod, Observation, Problem } from "./types.ts";
 
@@ -303,6 +303,38 @@ test("interval evidence queries only the selected windows and searches traces on
     assert.ok(query.includes(`start_time >= toTimestamp("${defaultTimeframeStart}")`));
     assert.ok(query.includes(`start_time < toTimestamp("${defaultTimeframeEnd}")`));
   }
+});
+
+test("trace lookup uses the selected investigation metric for both periods", async t => {
+  const queries: string[] = [];
+  t.mock.method(queryExecutionClient, "queryExecute", ({ body }: Parameters<typeof queryExecutionClient.queryExecute>[0]) => {
+    queries.push(body.query);
+    return Promise.resolve({ state: "SUCCEEDED", result: { records: [], metadata: {} } });
+  });
+
+  const serviceId = "SERVICE-0000000000000010";
+  const windows = comparisonForElapsedRange(comparison, rangeFromBins(7, 8, 1));
+  const baseline = { name: "GET /orders", requests: 500, failures: 1, p95: 100 };
+  const current = { ...baseline, p95: 900 };
+  const endpoints = compareEndpointWindows([baseline], [current]);
+  const signal = new AbortController().signal;
+  assert.equal(endpoints[0].focus, "failureRate");
+
+  await loadEndpointTraces(serviceId, endpoints, windows, signal, "latency");
+  assert.match(queries[0], /targetNs = 100000000, preferFailure = false/);
+  assert.match(queries[1], /targetNs = 900000000, preferFailure = false/);
+
+  await loadEndpointTraces(serviceId, endpoints, windows, signal, "failures");
+  assert.match(queries[2], /targetNs = 100000000, preferFailure = true/);
+  assert.match(queries[3], /targetNs = 900000000, preferFailure = true/);
+
+  const zeroBaselineFailures = compareEndpointWindows([{ ...baseline, failures: 0 }], [current]);
+  await loadEndpointTraces(serviceId, zeroBaselineFailures, windows, signal, "failures");
+  assert.match(queries[4], /targetNs = 100000000, preferFailure = false/);
+  assert.match(queries[5], /targetNs = 900000000, preferFailure = true/);
+
+  await loadEndpointTraces(serviceId, endpoints, windows, signal);
+  assert.deepEqual(queries.slice(6), queries.slice(2, 4));
 });
 
 test("Grail decoding keeps missing request bins null and recognizes suppressed zero failures", () => {
