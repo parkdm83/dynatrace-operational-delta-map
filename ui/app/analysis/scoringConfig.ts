@@ -11,6 +11,24 @@ export const scoring = {
   medium: 20,
 };
 
+export const serviceBonusTiers = {
+  requestsPerDay: [
+    { minimum: 100_000, points: 20 },
+    { minimum: 10_000, points: 12 },
+    { minimum: 1_000, points: 5 },
+  ],
+  additionalFailures: [
+    { minimum: 1_000, points: 20 },
+    { minimum: 100, points: 12 },
+    { minimum: 10, points: 5 },
+  ],
+  durationMinutes: [
+    { minimum: 60, points: 10 },
+    { minimum: 30, points: 6 },
+    { minimum: 15, points: 3 },
+  ],
+} as const;
+
 export const defaultComparisonCriteria = {
   latency: 15,
   failureRate: 0.5,

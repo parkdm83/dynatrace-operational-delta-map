@@ -8,6 +8,7 @@ import { demoServiceHosts, demoSnapshot } from "../data/demo.ts";
 import { loadEndpointTraces, loadIntervalRequestEvidence, loadSnapshot, searchServices } from "../data/grail.ts";
 import { endpointMetricsQuery, endpointTraceQuery, entityLimit, metricsQuery, serviceHostsQuery, serviceSearchQuery } from "../data/queries.ts";
 import { analyzeEntities, compareMetric, failureRate } from "./deltas.ts";
+import { suggestInvestigationRange, type InvestigationMetric } from "./investigationRanges.ts";
 import { binMinutes, comparisonForElapsedRange, elapsedBinAt, hour, includesStart, maxDuration, minute, presetComparison, rangeFromBins, windowError } from "./periods.ts";
 import { changedServiceMetrics, distributedTraceUrl, requestEvidenceLimit, selectEvidenceEndpoints } from "./requestEvidence.ts";
 import { defaultComparisonCriteria, isComparisonCriteria, scoring } from "./scoringConfig.ts";
@@ -238,6 +239,28 @@ test("graph selections include the final bin and align separated periods by elap
   });
 });
 
+function pairedBins(metric: InvestigationMetric, before: (number | null)[], after: (number | null)[]) {
+  const observation = (values: (number | null)[]): Observation => ({
+    ...reading(null),
+    points: values.map((value, index) => ({ elapsedMinutes: index * 5, elapsedEndMinutes: (index + 1) * 5, value })),
+  });
+  return compareMetric(metric, observation(before), observation(after));
+}
+
+test("the p95 suggestion picks the largest qualifying peak and respects the active latency threshold", () => {
+  const delta = pairedBins("latency", [100, 100, 100, 100, 100, 100, 0, 100], [130, 150, null, 110, 160, 125, 1000, 122]);
+  assert.deepEqual(suggestInvestigationRange(delta, 15), { startMinute: 20, endMinute: 30 });
+  assert.deepEqual(suggestInvestigationRange(delta, 60), { startMinute: 20, endMinute: 25 });
+  assert.equal(suggestInvestigationRange(delta, 61), null);
+});
+
+test("failure suggestions sum increases across adjacent observed bins and preserve gaps and zero counts", () => {
+  const delta = pairedBins("failures", [0, 0, 0, null, 1, 1, 1], [4, 0, 3, 20, 4, 4, 1]);
+  assert.deepEqual(suggestInvestigationRange(delta, 15), { startMinute: 20, endMinute: 30 });
+  assert.deepEqual(suggestInvestigationRange(pairedBins("failures", [0], [1]), 15), { startMinute: 0, endMinute: 5 });
+  assert.equal(suggestInvestigationRange(pairedBins("failures", [null, 1], [9, 0]), 15), null);
+});
+
 test("interval evidence queries only the selected windows and searches traces only for the chosen endpoint", async t => {
   const serviceId = "SERVICE-0000000000000010";
   const windows = comparisonForElapsedRange(comparison, rangeFromBins(7, 8, 1));
@@ -352,9 +375,12 @@ test("a documented failure-rate change contributes points even with a zero basel
   const [row] = analyzeEntities([service(100, 1000, 0)], [service(100, 1000, 2)], [], comparison, complete);
   assert.equal(row.direction, "Degraded");
   assert.equal(row.priority, "High");
-  assert.equal(row.score, scoring.failureRate.maximum);
+  assert.equal(row.score, scoring.failureRate.maximum + 5);
   assert.equal(row.primary.status, "New");
   assert.equal(row.primary.absolute, 2);
+  assert.deepEqual(row.reasons.find(reason => reason.kind === "serviceImpact"), {
+    kind: "serviceImpact", points: 5, traffic: null, additionalFailures: { count: 20, points: 5 },
+  });
 });
 
 test("a missing signal does not imply stability but permits scoring an observed degradation", () => {
@@ -364,7 +390,7 @@ test("a missing signal does not imply stability but permits scoring an observed 
   const [degraded] = analyzeEntities([before], [service(200, 1000, 1)], [], comparison, complete);
   assert.equal(unchanged.direction, "Insufficient data");
   assert.equal(degraded.direction, "Degraded");
-  assert.equal(degraded.score, scoring.latency.maximum);
+  assert.equal(degraded.score, scoring.latency.maximum + 5);
 });
 
 test("priority includes applicable Problem points and caps the score", () => {
@@ -384,6 +410,7 @@ test("priority includes applicable Problem points and caps the score", () => {
     { kind: "problem", points: 25 },
   ]);
   assert.ok(completeRow.reasons.some(reason => reason.kind === "scoreCap"));
+  assert.equal(completeRow.rawScore, 137);
   assert.ok(partialRow.reasons.some(reason => reason.kind === "incompleteProblems"));
   assert.equal(partialRow.reasons.some(reason => reason.kind === "problem"), false);
 });
@@ -419,11 +446,57 @@ test("traffic alone does not count as degradation", () => {
   assert.equal(row.direction, "Traffic change");
   assert.equal(row.primary.metric, "requests");
   assert.equal(row.score, 0);
+  assert.equal(row.reasons.some(reason => reason.kind === "serviceImpact"), false);
+});
+
+test("equal latency regressions rank higher with more requests, normalized to a day", () => {
+  const score = (volume: number, windows = comparison) =>
+    analyzeEntities([service(500, volume, 1)], [service(1500, volume, 1)], [], windows, complete)[0];
+  assert.equal(score(200).score, 45);
+  const busy = score(50_000);
+  const short = score(12_500, presetComparison(6, now));
+  assert.equal(busy.score, 57);
+  assert.equal(short.score, busy.score);
+  assert.deepEqual(short.reasons.find(reason => reason.kind === "serviceImpact"), {
+    kind: "serviceImpact", points: 12, traffic: { requests: 12_500, requestsPerDay: 50_000, points: 12 }, additionalFailures: null,
+  });
+});
+
+test("additional failures use the comparison request count and share one impact bonus with traffic", () => {
+  const [row] = analyzeEntities([service(500, 40_000, 1)], [service(1500, 50_000, 2)], [], comparison, complete);
+  assert.deepEqual(row.reasons.find(reason => reason.kind === "serviceImpact"), {
+    kind: "serviceImpact", points: 12, traffic: { requests: 50_000, requestsPerDay: 50_000, points: 12 },
+    additionalFailures: { count: 500, points: 12 },
+  });
+  assert.equal(row.score, 97);
+});
+
+test("persistence counts the longest continuous degradation and excludes isolated coarse bins", () => {
+  const periods = (values: (number | null)[], step = 5) => values.map((value, index) => ({
+    value, elapsedMinutes: index * step, elapsedEndMinutes: (index + 1) * step,
+  }));
+  const score = (values: (number | null)[], step = 5) => {
+    const before = service(100, 200, 1);
+    const after = service(200, 200, 1);
+    before.observations.latency = { ...reading(100), points: periods(values.map(() => 100), step) };
+    after.observations.latency = { ...reading(200), points: periods(values, step) };
+    return analyzeEntities([before], [after], [], comparison, complete)[0];
+  };
+  const contiguous = score(Array<number>(12).fill(200));
+  assert.deepEqual(contiguous.reasons.find(reason => reason.kind === "persistence"), {
+    kind: "persistence", metric: "latency", minutes: 60, points: 10,
+  });
+  assert.equal(contiguous.score, 55);
+  const gap = score([200, 200, 200, null, 200, 200, 200]);
+  assert.deepEqual(gap.reasons.find(reason => reason.kind === "persistence"), {
+    kind: "persistence", metric: "latency", minutes: 15, points: 3,
+  });
+  assert.equal(score([200], 60).reasons.some(reason => reason.kind === "persistence"), false);
 });
 
 test("custom criteria reclassify existing service observations and update their score", () => {
-  const before = [service(100, 1000, 0)];
-  const after = [service(110, 1200, 0.25)];
+  const before = [service(100, 800, 0)];
+  const after = [service(110, 960, 0.25)];
   const classify = (overrides: Partial<typeof defaultComparisonCriteria>) =>
     analyzeEntities(before, after, [], comparison, complete, { ...defaultComparisonCriteria, ...overrides })[0];
 
@@ -434,9 +507,9 @@ test("custom criteria reclassify existing service observations and update their 
   assert.equal(latencyChange.primary.metric, "latency");
   assert.equal(latencyChange.score, scoring.latency.points);
   assert.equal(classify({ failureRate: 0.25 }).primary.metric, "failureRate");
-  assert.equal(classify({ minimumRequests: 1001 }).direction, "Insufficient data");
+  assert.equal(classify({ minimumRequests: 801 }).direction, "Insufficient data");
 
-  const [sparse] = analyzeEntities([service(100, 1000, 0, 0.02)], [service(115, 1000, 0, 0.02)], [], comparison, complete,
+  const [sparse] = analyzeEntities([service(100, 900, 0, 0.02)], [service(115, 900, 0, 0.02)], [], comparison, complete,
     { ...defaultComparisonCriteria, minimumCoveragePercent: 2 });
   assert.equal(sparse.direction, "Degraded");
   assert.equal(sparse.score, 1);

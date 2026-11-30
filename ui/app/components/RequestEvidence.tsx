@@ -4,6 +4,7 @@ import { DataTable, type DataTableColumnDef } from "@dynatrace/strato-components
 import { Heading, Link } from "@dynatrace/strato-components/typography";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { compareMetric } from "../analysis/deltas";
+import type { InvestigationMetric } from "../analysis/investigationRanges";
 import { distributedTraceUrl, endpointFailureRate, requestEvidenceLimit, traceScanLimitGB, type EvidenceEndpoint, type TraceExample } from "../analysis/requestEvidence";
 import type { Comparison, Metric, MetricDelta, Observation } from "../analysis/types";
 import { loadEndpointTraces, loadIntervalRequestEvidence, loadRequestEvidence, type EndpointComparisonResult, type EndpointTraces, type RequestEvidenceResult } from "../data/grail";
@@ -122,7 +123,7 @@ export function RequestEvidence({ serviceId, metrics, comparison, format, demo }
   return (
     <section className="request-evidence">
       <div className="section-bar">
-        <Heading level={5} as="h3">변화가 큰 요청과 트레이스</Heading>
+        <Heading level={5} as="h3">전체 기간에서 변화가 큰 요청과 트레이스</Heading>
         <Button variant="accent" color="primary" disabled={loading || demo} onClick={() => { void search(); }}>
           {result ? "트레이스 다시 검색" : "대표 트레이스 검색"}
         </Button>
@@ -202,8 +203,8 @@ function IntervalTraceCell({ row, serviceId, comparison, format }: {
   );
 }
 
-export function IntervalRequestEvidence({ serviceId, comparison, interval, format }: {
-  serviceId: string; comparison: Comparison; interval: number; format: Formatters;
+export function IntervalRequestEvidence({ serviceId, comparison, interval, format, initialSortMetric }: {
+  serviceId: string; comparison: Comparison; interval: number; format: Formatters; initialSortMetric?: InvestigationMetric;
 }) {
   const [result, setResult] = useState<EndpointComparisonResult | null>(null);
   const [error, setError] = useState(false);
@@ -246,7 +247,9 @@ export function IntervalRequestEvidence({ serviceId, comparison, interval, forma
         <>
           <p className="muted">표의 수치는 기준 기간 → 비교 기간 순서입니다. 지표 열은 변화량으로 정렬할 수 있습니다. —는 확인된 값이 없다는 뜻입니다.</p>
           <div className="table-scroll">
-            <DataTable data={result.endpoints} columns={columns} rowId={row => row.name} sortable lineWrap fullWidth aria-label="선택 구간의 엔드포인트 비교">
+            <DataTable key={initialSortMetric ?? "manual"} data={result.endpoints} columns={columns} rowId={row => row.name}
+              sortable defaultSortBy={initialSortMetric ? [{ id: initialSortMetric, desc: true }] : undefined}
+              lineWrap fullWidth aria-label="선택 구간의 엔드포인트 비교">
               {result.endpoints.length > 10 && <DataTable.Pagination defaultPageSize={10} />}
             </DataTable>
           </div>

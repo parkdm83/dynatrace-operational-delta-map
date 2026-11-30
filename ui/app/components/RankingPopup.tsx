@@ -43,6 +43,16 @@ function explain(reason: ScoreReason, row: DisplayEntity, format: Formatters, cr
       const change = delta ? ` ${format.change(delta)}` : "";
       return `${metricLabels[reason.metric]}${change} (악화 기준 ${format.number(threshold)}${unit}, 수집률 ${format.coverage(reason.coverage)}) · +${format.integer(reason.points)}점`;
     }
+    case "serviceImpact": {
+      const { traffic, additionalFailures } = reason;
+      const evidence = [
+        traffic && `비교 기간 요청 ${format.integer(traffic.requests)}건 · 24시간 환산 ${format.integer(traffic.requestsPerDay)}건 (+${traffic.points}점)`,
+        additionalFailures && `추정 추가 실패 ${format.integer(additionalFailures.count)}건 (+${additionalFailures.points}점)`,
+      ].filter(Boolean).join(" / ");
+      const rule = traffic && additionalFailures ? " · 두 가점 중 큰 값 적용" : "";
+      return `영향 가점 +${reason.points}점 · ${evidence}${rule}`;
+    }
+    case "persistence": return `${metricLabels[reason.metric]} 악화 연속 ${format.number(reason.minutes)}분 · 지속 가점 +${reason.points}점`;
     case "problem": return `비교 기간에 관련 Davis 문제 ${format.integer(row.comparisonProblems.length)}건 확인 · 대상당 한 번 +${format.integer(reason.points)}점`;
     case "volume": return `서비스 점수 산정에는 두 기간 각각 요청 ${format.integer(criteria.minimumRequests)}건 이상이 필요합니다.`;
     case "requestCoverage": return `두 기간 중 요청 수 지표의 수집률이 ${coverage} 미만인 기간이 있습니다.`;
@@ -50,7 +60,7 @@ function explain(reason: ScoreReason, row: DisplayEntity, format: Formatters, cr
     case "incompleteProblems": return "관련 문제 조회가 일부 누락되어 Davis 문제 가점을 제외했습니다.";
     case "noDegradation": return "악화 기준을 넘은 지표가 없어 지표 점수는 0점입니다.";
     case "strongestHostSignal": return "호스트 지표 중 점수가 가장 높은 항목 하나를 반영했습니다.";
-    case "scoreCap": return `합산 점수에 상한 ${format.integer(scoring.maxScore)}점을 적용했습니다.`;
+    case "scoreCap": return `합산 ${format.integer(reason.total)}점 · 표시 점수 상한 ${format.integer(scoring.maxScore)}점`;
   }
 }
 

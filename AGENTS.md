@@ -22,6 +22,8 @@ Before using any Strato UI component, the agent must always use the knowledge ba
 
 This repository contains a **Dynatrace App** built with the Dynatrace App Toolkit "dt-app", running on **Dynatrace AppEngine**. Use the **App Toolkit** during development and CI (`dt-app dev`, `dt-app build`, `dt-app deploy`, `dt-app publish`).
 
+**Operational Data Map** compares two equal, non-overlapping periods to identify service and host changes around a deployment or incident. The overview ranks investigation targets. Service details compare matching elapsed-time windows by endpoint and link to representative traces.
+
 ## Core Concepts
 
 ### Dynatrace Apps
@@ -128,11 +130,15 @@ Dynatrace provides TypeScript client SDKs to interact with platform services. Ea
 
 ### Commands
 
+Use Node.js 24 and the `dt-app` version pinned in `package.json` (currently 1.20.0). Run commands from the repository root.
+
 ```bash
 npm run start -- --environment-url "$tenantUrl" --no-open  # Start dev server with hot reload
 npm run build            # Compile and bundle the app into dist/
-npm run deploy -- --environment-url "$tenantUrl"             # Build and deploy to the selected environment
+npm run deploy -- --environment-url "$tenantUrl" --no-open  # Build and deploy to the selected environment
+npm run typecheck        # Check TypeScript
 npm run lint             # Run ESLint across the entire project
+npm test                 # Run analysis and data tests
 npm run create:function  # Scaffold a new backend function (Dynatrace JS runtime)
 npm run create:action    # Scaffold a new Action (extends Dynatrace platform actions)
 npm run update           # Update dt-app and SDK dependencies to latest compatible versions
@@ -141,7 +147,7 @@ npm run update           # Update dt-app and SDK dependencies to latest compatib
 ### Configuration
 
 - **App Metadata**: `app.config.json` defines app name, ID, version, and required scopes
-- **Environment URL**: Set `environmentUrl` in `app.config.json` to target Dynatrace environment
+- **Environment URL**: Keep the placeholder `environmentUrl` in `app.config.json` and pass the target with `--environment-url`. Advance the app version when deploying a changed bundle over an installed version. AppEngine rejects a bundle whose checksum differs from the installed bundle with the same version.
 - **Scopes**: Add required permissions to `app.config.json` `scopes` array (e.g., `storage:logs:read`, `document:documents:read`, `document:documents:write`, `state:app-states:read`, `state:app-states:write`)
 
 ## Source Structure
@@ -204,6 +210,13 @@ Run `npm run lint` locally before pushing to catch violations early.
 - Keep DQL and Grail result decoding under `ui/app/data`. Reuse the same analysis and decoding for demo and real data. Real Data Mode stays the default.
 - Keep the 500-entity-per-type, per-period cap for the overview. Search Smartscape independently and query selected services and their linked hosts by ID before aggregating metrics.
 - Preserve exact equal-duration comparison windows and telemetry gaps. Account for Grail time-bin alignment when changing timeframes or intervals.
+- Keep service chart selections available by drag, keyboard, and recommendation button. `investigationRanges.ts` pairs bins by elapsed time, recommends the largest qualifying p95 increase or the largest cumulative failure-count increase, and keeps gaps separate. Place the endpoint comparison and on-demand trace controls below the charts.
 - Treat query errors and truncated results as incomplete. Preserve the distinction between missing values and documented zero-failure bins with observed requests.
-- Keep scoring thresholds in `ui/app/analysis/scoringConfig.ts`. Run the analysis tests when changing data interpretation, scoring, or limits.
+- Keep scoring thresholds in `ui/app/analysis/scoringConfig.ts`. Service scoring uses the larger of the traffic impact bonus (requests normalized to 24 hours) and the estimated additional failures bonus. Add a persistence bonus from the longest run of at least two consecutive qualifying bins. Use the uncapped score for sort order and cap the displayed score at 100. Run the analysis tests when changing data interpretation, scoring, or limits.
 - Use a target environment URL via the Toolkit command-line flag. See the README for DQL verification and AppShell smoke checks.
+
+## Deployment and verification
+
+- The test environment is `https://example.invalid`. App ID `my.operational.delta.map` is deployed there at version `0.1.2`. The app opens at `https://example.invalid/ui/apps/my.operational.delta.map/`.
+- Before deploying or publishing, get explicit authorization for the target and action. Get explicit approval before directly controlling a browser or desktop and before using an existing login or SSO session. Use `--no-open` for Toolkit commands and open authentication only within the approved scope.
+- AppShell verification on 2026-11-30 confirmed the `Operational Data Map` heading and the `비교 기간 Problem` ranking column and dialog on version `0.1.2`. The earlier AppShell check verified drag selection, aligned windows, endpoint values, and both representative trace links. Recommendation selection and bonus calculations have local analysis test coverage. The next AppShell smoke check should exercise both recommendation buttons and inspect the new point breakdown on a degraded service.

@@ -49,8 +49,13 @@ export interface MetricDelta {
 export type ScoringMetric = "latency" | "failureRate" | "cpuAverage" | "cpuPeak" | "memoryAverage";
 export type ScoreReason =
   | { kind: "metric"; metric: ScoringMetric; coverage: number; points: number }
+  | { kind: "serviceImpact"; points: number;
+      traffic: { requests: number; requestsPerDay: number; points: number } | null;
+      additionalFailures: { count: number; points: number } | null }
+  | { kind: "persistence"; metric: "latency" | "failureRate"; minutes: number; points: number }
   | { kind: "problem"; points: number }
-  | { kind: "volume" | "requestCoverage" | "metricCoverage" | "incompleteProblems" | "noDegradation" | "strongestHostSignal" | "scoreCap" };
+  | { kind: "scoreCap"; total: number }
+  | { kind: "volume" | "requestCoverage" | "metricCoverage" | "incompleteProblems" | "noDegradation" | "strongestHostSignal" };
 
 export interface EntityDelta {
   id: string;
@@ -60,6 +65,7 @@ export interface EntityDelta {
   primary: MetricDelta;
   direction: Direction;
   score: number | null;
+  rawScore: number | null;
   priority: Priority;
   reasons: ScoreReason[];
   coverage: number | null;

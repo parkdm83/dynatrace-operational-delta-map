@@ -52,7 +52,8 @@ export function Ranking({ rows, selectedId, select, comparison, format, criteria
   const popupRow = rows.find(row => row.id === popup?.id);
   const columns = useMemo<DataTableColumnDef<DisplayEntity>[]>(() => [
     {
-      id: "score", header: "우선순위 / 점수", accessor: row => row.score ?? -1, width: 156, sortType: "number",
+      id: "score", header: "우선순위 / 점수", accessor: row => row.score ?? -1,
+      sortAccessor: row => row.rawScore ?? -1, width: 156, sortType: "number",
       cell: ({ rowData }) => (
         <button type="button" className={`priority ${rowData.priority.toLowerCase().replaceAll(" ", "-")}`}
           aria-haspopup="dialog" title="점수 산정 근거 보기" onClick={() => setPopup({ kind: "score", id: rowData.id })}>

@@ -64,7 +64,7 @@ export function Home() {
     source.baseline.rows, source.current.rows, snapshot.problems, comparison,
     { baseline: source.baseline.limited, current: source.current.limited, problems: snapshot.currentProblems.limited },
     criteria,
-  )).sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || a.name.localeCompare(b.name)) ?? []), [snapshot, comparison, criteria]);
+  )).sort((a, b) => (b.rawScore ?? -1) - (a.rawScore ?? -1) || a.name.localeCompare(b.name)) ?? []), [snapshot, comparison, criteria]);
 
   const services = useMemo(() => {
     const source = overviewSnapshot?.metrics.find(metric => metric.type === "Service");
@@ -242,7 +242,8 @@ export function Home() {
         <PageLayout.Details aria-label="대상 기간 비교 상세" className="entity-detail-overlay" layout="overlay"
           defaultWidth="68%" minWidth={560} maxWidth="72%" resizable={false}
           breakpoint={900} collapsed={false} onCollapsedChange={collapsed => { if (collapsed) closeEntity(); }}>
-          <EntityDetail key={entity.id} entity={entity} comparison={comparison} format={format} demo={demo} close={closeEntity} />
+          <EntityDetail key={entity.id} entity={entity} comparison={comparison} format={format} demo={demo} close={closeEntity}
+            latencyThreshold={criteria.latency} />
         </PageLayout.Details>
       )}
     </PageLayout>

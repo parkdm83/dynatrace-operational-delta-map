@@ -61,7 +61,7 @@ export function analyzeEntities(
       return outsideLimit ? { ...delta, status: "Outside result limit" } : delta;
     });
     const comparisonProblems = related.get(id) ?? [];
-    const result = getScoring(type, metrics, comparisonProblems, !limits.problems, criteria);
+    const result = getScoring(type, metrics, comparisonProblems, !limits.problems, comparison.current.end - comparison.current.start, criteria);
     const requests = metrics.find(metric => metric.metric === "requests");
     const traffic = requests?.percentage != null
       && Math.abs(requests.percentage) >= criteria.trafficThreshold
@@ -78,7 +78,7 @@ export function analyzeEntities(
     }) : [];
     return {
       id, name, type, metrics, primary: display, direction,
-      score: result.score, priority: result.priority, reasons: result.reasons, coverage, highUsage, comparisonProblems,
+      score: result.score, rawScore: result.rawScore, priority: result.priority, reasons: result.reasons, coverage, highUsage, comparisonProblems,
     };
   });
 }

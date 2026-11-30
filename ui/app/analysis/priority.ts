@@ -1,4 +1,6 @@
-import { defaultComparisonCriteria, scoring, type ComparisonCriteria } from "./scoringConfig.ts";
+import { longestDegradationMinutes } from "./investigationRanges.ts";
+import { hour } from "./periods.ts";
+import { defaultComparisonCriteria, scoring, serviceBonusTiers, type ComparisonCriteria } from "./scoringConfig.ts";
 import type { Metric, MetricDelta, EntityType, Problem, Priority, ScoreReason } from "./types.ts";
 
 const signalMetrics = {
@@ -6,11 +8,16 @@ const signalMetrics = {
   Host: ["cpuAverage", "cpuPeak", "memoryAverage"],
 } as const;
 
+function tierPoints(value: number, tiers: readonly { minimum: number; points: number }[]) {
+  return tiers.find(tier => value >= tier.minimum)?.points ?? 0;
+}
+
 export function getScoring(
   type: EntityType,
   metrics: MetricDelta[],
   currentProblems: Problem[],
   problemsComplete: boolean,
+  duration: number,
   criteria: ComparisonCriteria = defaultComparisonCriteria,
 ) {
   const get = (key: Metric) => metrics.find(({ metric }) => key === metric);
@@ -44,7 +51,7 @@ export function getScoring(
   // A host with missing memory telemetry can still be compared using its existing CPU signals.
   const requiredMissing = signals.some(signal => signal.metric !== "memoryAverage" && signal.ratio == null);
   if (requiredMissing && degraded.length === 0) {
-    return { score: null, priority: "Insufficient Data" as const, reasons, degraded: false, improved: false, primary: null };
+    return { score: null, rawScore: null, priority: "Insufficient Data" as const, reasons, degraded: false, improved: false, primary: null };
   }
 
   // Use the strongest host signal so correlated changes do not inflate its score.
@@ -53,17 +60,38 @@ export function getScoring(
     reasons.push({ kind: "metric", metric, coverage, points });
   }
   if (scoredSignals.length === 0) reasons.push({ kind: "noDegradation" });
+  let impactPoints = 0;
+  let persistencePoints = 0;
+  if (type === "Service" && scoredSignals.length > 0) {
+    const latency = degraded.some(signal => signal.metric === "latency") ? get("latency") : undefined;
+    const failureRate = degraded.some(signal => signal.metric === "failureRate") ? get("failureRate") : undefined;
+    const requests = requestMetric?.current?.value ?? 0;
+    const requestsPerDay = duration > 0 ? Math.round(requests * (24 * hour) / duration) : 0;
+    const extraFailures = Math.round(requests * (failureRate?.absolute ?? 0) / 100);
+    const traffic = latency ? { requests, requestsPerDay, points: tierPoints(requestsPerDay, serviceBonusTiers.requestsPerDay) } : null;
+    const additionalFailures = failureRate ? { count: extraFailures, points: tierPoints(extraFailures, serviceBonusTiers.additionalFailures) } : null;
+    impactPoints = Math.max(traffic?.points ?? 0, additionalFailures?.points ?? 0);
+    reasons.push({ kind: "serviceImpact", traffic, additionalFailures, points: impactPoints });
+
+    const latencyMinutes = latency ? longestDegradationMinutes(latency, criteria.latency) : 0;
+    const failureMinutes = failureRate ? longestDegradationMinutes(failureRate, criteria.failureRate) : 0;
+    const minutes = Math.max(latencyMinutes, failureMinutes);
+    if (minutes > 0) {
+      persistencePoints = tierPoints(minutes, serviceBonusTiers.durationMinutes);
+      reasons.push({ kind: "persistence", metric: latencyMinutes >= failureMinutes ? "latency" : "failureRate", minutes, points: persistencePoints });
+    }
+  }
   const problemPoints = problemsComplete && currentProblems.length > 0 ? scoring.problemPoints : 0;
   if (problemPoints) reasons.push({ kind: "problem", points: problemPoints });
   const metricPoints = scoredSignals.reduce((total, signal) => total + signal.points, 0);
   if (type === "Host" && degraded.length > 1) reasons.push({ kind: "strongestHostSignal" });
-  const total = metricPoints + problemPoints;
-  if (total > scoring.maxScore) reasons.push({ kind: "scoreCap" });
+  const total = metricPoints + impactPoints + persistencePoints + problemPoints;
+  if (total > scoring.maxScore) reasons.push({ kind: "scoreCap", total });
   const score = Math.min(scoring.maxScore, total);
   const priority: Priority = score >= scoring.critical ? "Critical"
     : score >= scoring.high ? "High" : score >= scoring.medium ? "Medium" : "Low";
   return {
-    score, priority, reasons, degraded: degraded.length > 0, improved: improved.length > 0,
+    score, rawScore: total, priority, reasons, degraded: degraded.length > 0, improved: improved.length > 0,
     primary: degraded[0]?.metric ?? improved[0]?.metric ?? usable[0]?.metric ?? null,
   };
 }
